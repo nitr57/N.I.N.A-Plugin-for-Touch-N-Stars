@@ -1164,11 +1164,12 @@ namespace TouchNStars.Server.Controllers
         /// <summary>
         /// The reason a trigger may not be added to or moved into a container, or null when it may. As
         /// in NINA, a container takes a trigger once unless the trigger allows several (Meridian Flip
-        /// and Dither After Exposures do not).
+        /// and Dither After Exposures do not), and a linked template takes none of its own.
         /// </summary>
         private static string TriggerPlacementProblem(ISequenceContainer container, ISequenceTrigger trigger)
         {
-            string problem = FixedTriggersAndConditionsProblem(container);
+            string problem = FixedTriggersAndConditionsProblem(container)
+                ?? LinkedTemplateTriggersAndConditionsProblem(container);
             if (problem != null)
                 return problem;
 
@@ -1187,11 +1188,13 @@ namespace TouchNStars.Server.Controllers
         /// <summary>
         /// The reason a condition may not be added to or moved into a container, or null when it may.
         /// Unlike NINA's editor, a container takes several conditions of one type: the app's Target
-        /// Scheduler adds a minimum and a maximum altitude condition.
+        /// Scheduler adds a minimum and a maximum altitude condition. A linked template takes none of
+        /// its own.
         /// </summary>
         private static string ConditionPlacementProblem(ISequenceContainer container)
         {
-            string problem = FixedTriggersAndConditionsProblem(container);
+            string problem = FixedTriggersAndConditionsProblem(container)
+                ?? LinkedTemplateTriggersAndConditionsProblem(container);
             if (problem != null)
                 return problem;
 
@@ -1220,13 +1223,32 @@ namespace TouchNStars.Server.Controllers
             return null;
         }
 
+        /// <summary>
+        /// The reason no trigger or condition may go into a linked template itself, or null when the
+        /// container is none. NINA saves only the link to the template, so a trigger or condition of the
+        /// link would be lost on the next save; its editor offers none. The rule checks only where they
+        /// go, so it never blocks taking one out.
+        /// </summary>
+        private static string LinkedTemplateTriggersAndConditionsProblem(ISequenceContainer container)
+        {
+#if PINS
+            if (container is LinkedTemplateContainer)
+            {
+                return $"'{container.Name}' keeps no triggers or conditions of its own; "
+                    + "NINA saves only the link to its template";
+            }
+#endif
+
+            return null;
+        }
+
         private const string LinkedTemplateContentError =
             "This belongs to the content of a linked template, which comes from the template file; change the template instead";
 
         /// <summary>
         /// Whether a linked template is among the entity's ancestors, so that the entity is part of
-        /// the template content NINA replaces from the template file. The linked template itself,
-        /// with its own triggers and conditions, does not count.
+        /// the template content NINA replaces from the template file. The linked template itself does
+        /// not count.
         /// </summary>
         private static bool IsInsideLinkedTemplate(ISequenceEntity entity)
         {
