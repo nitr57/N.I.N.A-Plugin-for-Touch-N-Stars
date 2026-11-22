@@ -481,16 +481,45 @@ namespace TouchNStars.Server.Controllers
                     };
                 }
 
-                // Use NINA's SequenceJsonConverter to properly deserialize the sequence
+                // The same steps as NINA's own LoadSequenceFromFile, on the UI thread
                 var converter = new SequenceJsonConverter(factory);
                 string jsonContent = File.ReadAllText(filePath);
+                bool deserialized = false;
+                RunEdit(() =>
+                {
 #if PINS
-                var container = converter.Deserialize(jsonContent, filePath);
+                    // The global user symbols belong to the old sequence and must go before the new
+                    // one registers its own
+                    NINA.Sequencer.Logic.UserSymbol.ClearUserSymbols();
+                    var container = converter.Deserialize(jsonContent, filePath);
 #else
-                var container = converter.Deserialize(jsonContent);
+                    var container = converter.Deserialize(jsonContent);
 #endif
+                    if (container == null)
+                        return;
 
-                if (container == null)
+                    deserialized = true;
+
+                    // A saved target or template goes into a new sequence's target area, as in NINA
+                    ISequenceRootContainer root;
+                    string title;
+                    if (container is ISequenceRootContainer loadedRoot)
+                    {
+                        root = loadedRoot;
+                        title = Path.GetFileNameWithoutExtension(filePath);
+                    }
+                    else
+                    {
+                        root = CreateSequenceRoot(factory, container);
+                        title = root.SequenceTitle;
+                    }
+
+                    sequenceMediator.SetAdvancedSequence(root);
+                    ResetIdCounterAndMap();
+                    FinishSequenceSwitch(root, title);
+                });
+
+                if (!deserialized)
                 {
                     HttpContext.Response.StatusCode = 400;
                     return new ApiResponse
@@ -498,54 +527,6 @@ namespace TouchNStars.Server.Controllers
                         Success = false,
                         Error = "Unable to deserialize sequence file",
                         StatusCode = 400,
-                        Type = "Error"
-                    };
-                }
-
-                // Handle different container types
-                SequenceRootContainer root;
-                if (container is DeepSkyObjectContainer dso)
-                {
-                    // Wrap DSO in a proper sequence structure
-                    root = factory.GetContainer<SequenceRootContainer>();
-                    root.Name = dso.Name;
-                    root.Add(factory.GetContainer<StartAreaContainer>());
-                    var targetArea = factory.GetContainer<TargetAreaContainer>();
-                    targetArea.Add(dso);
-                    root.Add(targetArea);
-                    root.Add(factory.GetContainer<EndAreaContainer>());
-                }
-                else if (container is SequenceRootContainer sequenceRoot)
-                {
-                    root = sequenceRoot;
-                }
-                else
-                {
-                    HttpContext.Response.StatusCode = 400;
-                    return new ApiResponse
-                    {
-                        Success = false,
-                        Error = $"Unsupported container type: {container.GetType().Name}",
-                        StatusCode = 400,
-                        Type = "Error"
-                    };
-                }
-
-                // Load the sequence into NINA using the dispatcher
-                try
-                {
-                    Application.Current.Dispatcher.Invoke(() => sequenceMediator.SetAdvancedSequence(root));
-                    ResetIdCounterAndMap();
-                }
-                catch (Exception ex)
-                {
-                    Logger.Error($"Error loading sequence into mediator: {ex}");
-                    HttpContext.Response.StatusCode = 500;
-                    return new ApiResponse
-                    {
-                        Success = false,
-                        Error = $"Failed to load sequence into NINA: {ex.Message}",
-                        StatusCode = 500,
                         Type = "Error"
                     };
                 }
@@ -974,11 +955,11 @@ namespace TouchNStars.Server.Controllers
                     if (insertAfter == null && targetObject is ISequenceContainer intoContainer)
                     {
                         if (isItem)
-                            return MoveItem((ISequenceItem)objectToMove, intoContainer, 0);
+                            return MoveItem((ISequenceItem)objectToMove, intoContainer, null, 0);
                         if (isTrigger)
-                            return MoveTrigger((ISequenceTrigger)objectToMove, intoContainer, 0);
+                            return MoveTrigger((ISequenceTrigger)objectToMove, intoContainer, null, 0);
                         if (isCondition)
-                            return MoveCondition((ISequenceCondition)objectToMove, intoContainer, 0);
+                            return MoveCondition((ISequenceCondition)objectToMove, intoContainer, null, 0);
                     }
 
                     bool targetIsItem = targetObject is ISequenceItem;
@@ -1001,7 +982,7 @@ namespace TouchNStars.Server.Controllers
                         FindItemContainer(mainContainer, targetItem, ref targetParent);
                         if (targetParent == null)
                             return MoveError(404, "Could not find position of target in sequence");
-                        return MoveItem((ISequenceItem)objectToMove, targetParent, targetParent.Items.IndexOf(targetItem) + offset);
+                        return MoveItem((ISequenceItem)objectToMove, targetParent, targetItem, offset);
                     }
                     if (isTrigger)
                     {
@@ -1009,7 +990,7 @@ namespace TouchNStars.Server.Controllers
                         var targetParent = FindTriggerContainer(mainContainer, targetTrigger) as SequenceContainer;
                         if (targetParent == null)
                             return MoveError(404, "Target trigger not found in sequence");
-                        return MoveTrigger((ISequenceTrigger)objectToMove, targetParent, targetParent.Triggers.IndexOf(targetTrigger) + offset);
+                        return MoveTrigger((ISequenceTrigger)objectToMove, targetParent, targetTrigger, offset);
                     }
                     if (isCondition)
                     {
@@ -1017,7 +998,7 @@ namespace TouchNStars.Server.Controllers
                         var targetParent = FindConditionContainer(mainContainer, targetCondition) as SequenceContainer;
                         if (targetParent == null)
                             return MoveError(404, "Target condition not found in sequence");
-                        return MoveCondition((ISequenceCondition)objectToMove, targetParent, targetParent.Conditions.IndexOf(targetCondition) + offset);
+                        return MoveCondition((ISequenceCondition)objectToMove, targetParent, targetCondition, offset);
                     }
 
                     return MoveError(400, "Unknown object type");
@@ -1053,7 +1034,8 @@ namespace TouchNStars.Server.Controllers
         /// POST /api/sequence/add - Add a new object (item, trigger, or condition) to the sequence
         /// targetId: ID of the target (item to add before/after, or container to add to)
         /// type: Type name of the object to add (automatically detects if it's an item, trigger, or condition)
-        /// insertAfter: if true, insert after target; if false, insert before (only for items, ignored for triggers/conditions).
+        /// insertAfter: if true, insert after target; if false, insert before. For a trigger or condition
+        ///              target the new one goes next to it (after it when insertAfter is omitted).
         ///              When targetId is a container: omit insertAfter to add INSIDE the container;
         ///              provide insertAfter=true/false to add AFTER/BEFORE the container as a sibling.
         /// </summary>
@@ -1155,26 +1137,256 @@ namespace TouchNStars.Server.Controllers
         }
 
         /// <summary>
-        /// Moves an entity inside one list or from one list into another. index is the position in
-        /// the target list counted before the entity is taken out. Runs on the UI thread.
+        /// The reason an instruction may not be placed into, moved within or taken out of a container,
+        /// by NINA's editor rules, or null when it may. The root holds only the start, target and end
+        /// areas; the instructions of an immutable container (Smart Exposure, Take Many Exposures, the
+        /// flat instructions) are fixed; a linked template takes its content from the template file.
         /// </summary>
-        private static void MoveBetweenLists<T>(IList<T> source, IList<T> target, T entity, int index)
+        private static string ItemPlacementProblem(ISequenceContainer container)
         {
-            int currentIndex = source.IndexOf(entity);
-            if (currentIndex < 0)
+            if (container is ISequenceRootContainer)
+                return "The sequence root holds only the start, target and end areas, which stay in place";
+
+            if (container is IImmutableContainer)
+                return $"The instructions of '{container.Name}' are fixed";
+
+#if PINS
+            if (container is ISequenceItemPlacementTarget { CanAcceptSequenceItemPlacement: false })
+                return $"'{container.Name}' takes its instructions from its template";
+#endif
+
+            if (IsInsideLinkedTemplate(container))
+                return LinkedTemplateContentError;
+
+            return null;
+        }
+
+        /// <summary>
+        /// The reason a trigger may not be added to or moved into a container, or null when it may. As
+        /// in NINA, a container takes a trigger once unless the trigger allows several (Meridian Flip
+        /// and Dither After Exposures do not).
+        /// </summary>
+        private static string TriggerPlacementProblem(ISequenceContainer container, ISequenceTrigger trigger)
+        {
+            string problem = FixedTriggersAndConditionsProblem(container);
+            if (problem != null)
+                return problem;
+
+            if (container is not SequenceContainer seqContainer)
+                return "The target cannot hold triggers";
+
+            if (!trigger.AllowMultiplePerSet
+                && seqContainer.Triggers.Any(t => !ReferenceEquals(t, trigger) && t.Name == trigger.Name))
+            {
+                return $"'{container.Name}' already has a '{trigger.Name}' trigger";
+            }
+
+            return null;
+        }
+
+        /// <summary>
+        /// The reason a condition may not be added to or moved into a container, or null when it may.
+        /// Unlike NINA's editor, a container takes several conditions of one type: the app's Target
+        /// Scheduler adds a minimum and a maximum altitude condition.
+        /// </summary>
+        private static string ConditionPlacementProblem(ISequenceContainer container)
+        {
+            string problem = FixedTriggersAndConditionsProblem(container);
+            if (problem != null)
+                return problem;
+
+            if (container is ISequenceRootContainer)
+                return "The sequence root takes no conditions";
+
+            if (container is not SequenceContainer)
+                return "The target cannot hold conditions";
+
+            return null;
+        }
+
+        /// <summary>
+        /// The reason the triggers and conditions of a container may not change at all, or null when
+        /// they may. Checked for the container they leave as well as the one they go into.
+        /// </summary>
+        private static string FixedTriggersAndConditionsProblem(ISequenceContainer container)
+        {
+            // The root's triggers are the global triggers, which stay editable
+            if (container is IImmutableContainer && container is not ISequenceRootContainer)
+                return $"The triggers and conditions of '{container.Name}' are fixed";
+
+            if (IsInsideLinkedTemplate(container))
+                return LinkedTemplateContentError;
+
+            return null;
+        }
+
+        private const string LinkedTemplateContentError =
+            "This belongs to the content of a linked template, which comes from the template file; change the template instead";
+
+        /// <summary>
+        /// Whether a linked template is among the entity's ancestors, so that the entity is part of
+        /// the template content NINA replaces from the template file. The linked template itself,
+        /// with its own triggers and conditions, does not count.
+        /// </summary>
+        private static bool IsInsideLinkedTemplate(ISequenceEntity entity)
+        {
+#if PINS
+            int depth = 0;
+            for (var parent = entity?.Parent; parent != null && depth < 256; parent = parent.Parent, depth++)
+            {
+                if (parent is LinkedTemplateContainer)
+                    return true;
+            }
+#endif
+            return false;
+        }
+
+        /// <summary>
+        /// Whether a property or status change on obj would change a linked template's content
+        /// </summary>
+        private static bool IsLinkedTemplateContent(object obj)
+        {
+            if (obj is ISequenceItem item)
+                return IsInsideLinkedTemplate(item);
+
+            // A trigger or condition belongs to the content when its container does
+            if (obj is ISequenceEntity entity && entity.Parent != null)
+                return IsInsideLinkedTemplate(entity.Parent);
+
+            return false;
+        }
+
+        /// <summary>
+        /// As NINA's enable switch: a status is only switched between Disabled and Created, and only a
+        /// disabled instruction is enabled again. Created over Finished would run it a second time.
+        /// </summary>
+        private static string StatusChangeProblem(object obj, string value)
+        {
+            if (!Enum.TryParse(value, true, out NINA.Core.Enum.SequenceEntityStatus status))
+                return $"Unknown status '{value}'";
+
+            if (status == NINA.Core.Enum.SequenceEntityStatus.DISABLED)
+                return null;
+
+            if (status == NINA.Core.Enum.SequenceEntityStatus.CREATED
+                && obj is ISequenceEntity { Status: NINA.Core.Enum.SequenceEntityStatus.DISABLED })
+            {
+                return null;
+            }
+
+            return "The status can only be switched between Disabled and Created, and only a disabled item is enabled again; "
+                + "/sequence/reset-status resets a finished item";
+        }
+
+        private const string TargetGoneError = "The target is no longer in the sequence";
+
+        // Serializes the structural edits of concurrent requests (two phones, a double tap): on pins
+        // Dispatcher.Invoke runs on the request thread, so a check and its change could interleave.
+        private static readonly object EditLock = new();
+
+        // SequenceContainer's private static lock, which NINA's own list changes and the running
+        // sequence's snapshots take. Null if a NINA version names it differently.
+        private static readonly object ContainerLock = typeof(SequenceContainer)
+            .GetField("lockObj", BindingFlags.NonPublic | BindingFlags.Static)?.GetValue(null);
+
+        /// <summary>
+        /// Runs a structural edit on the UI thread, one at a time
+        /// </summary>
+        private static void RunEdit(Action edit)
+        {
+            Application.Current.Dispatcher.Invoke(() =>
+            {
+                lock (EditLock)
+                {
+                    edit();
+                }
+            });
+        }
+
+        /// <summary>
+        /// Moves a trigger or condition to another position in the same list. Unlike Remove and
+        /// insert, it stays attached: detaching resets state such as the Meridian Flip trigger's
+        /// memory of the last flip, which keeps it from flipping the same target twice.
+        /// </summary>
+        private static void ReorderWithinList<T>(IList<T> list, T entity, int index)
+        {
+            bool moved = false;
+
+            // Callers hold the edit lock; NINA's lock also keeps the running sequence and other
+            // editors out. Without it (another NINA version) only the edit lock applies.
+            lock (ContainerLock ?? list)
+            {
+                int currentIndex = list.IndexOf(entity);
+                if (currentIndex < 0)
+                    return;
+
+                // index counts the entity's old position
+                if (currentIndex < index)
+                    index--;
+
+                index = Math.Max(0, Math.Min(index, list.Count - 1));
+                if (index != currentIndex)
+                {
+                    list.RemoveAt(currentIndex);
+                    list.Insert(index, entity);
+                    moved = true;
+                }
+            }
+
+            if (!moved)
                 return;
-            if (source == target && currentIndex < index)
-                index--;
-            source.RemoveAt(currentIndex);
-            target.Insert(Math.Max(0, Math.Min(index, target.Count)), entity);
+
+#if PINS
+            // As NINA's own moves do, so that NINA knows the sequence has unsaved changes
+            GetMainContainer()?.SetChanged();
+#endif
+        }
+
+        /// <summary>
+        /// Whether a container found before the edit lock is still in the sequence: an edit that ran
+        /// first may have removed it
+        /// </summary>
+        private static bool IsInCurrentSequence(ISequenceContainer container)
+        {
+            var root = GetMainContainer();
+            return root != null && BelongsToSequence(container, root);
+        }
+
+        /// <summary>
+        /// Takes an entity that is not attached to the container it was found in out of that
+        /// container's list, so that NINA's insert, which only detaches from the parent, does not
+        /// leave it in two places. NINA's Remove also detaches it from a parent it points to instead.
+        /// </summary>
+        private static void DetachUnattached(SequenceContainer source, ISequenceEntity entity)
+        {
+            if (ReferenceEquals(entity.Parent, source))
+                return;
+
+            switch (entity)
+            {
+                case ISequenceItem item:
+                    source.Remove(item);
+                    break;
+
+                case ISequenceTrigger trigger:
+                    source.Remove(trigger);
+                    break;
+
+                case ISequenceCondition condition:
+                    source.Remove(condition);
+                    break;
+            }
         }
 
         /// <summary>
         /// Move a sequence item to a position in a container, which may be another container than
         /// its current one. The object itself is moved, not a clone, so its ID, children, triggers,
-        /// conditions and settings are kept.
+        /// conditions and settings are kept. The position is offset counted from anchor, a sibling in
+        /// the target container, or from the start when there is no anchor; it is looked up under
+        /// the edit lock, so that an edit that ran first cannot leave it stale.
         /// </summary>
-        private ApiResponse MoveItem(ISequenceItem itemToMove, ISequenceContainer targetContainer, int index)
+        private ApiResponse MoveItem(
+            ISequenceItem itemToMove, ISequenceContainer targetContainer, ISequenceItem anchor, int offset)
         {
             try
             {
@@ -1182,56 +1394,86 @@ namespace TouchNStars.Server.Controllers
                 if (mainContainer == null)
                     return MoveError(400, "No sequence loaded");
 
-                ISequenceContainer sourceContainer = null;
-                FindItemContainer(mainContainer, itemToMove, ref sourceContainer);
-                if (sourceContainer == null)
-                    return MoveError(404, "Item to move not found in sequence");
+                int errorCode = 0;
+                string problem = null;
 
-                if (sourceContainer == targetContainer)
+                RunEdit(() =>
                 {
-                    int currentIndex = sourceContainer.Items.IndexOf(itemToMove);
-                    int targetIndex = currentIndex < index ? index - 1 : index;
-
-                    Application.Current.Dispatcher.Invoke(() =>
+                    // Checked under the edit lock: two clients moving two containers into each other
+                    // at once would otherwise make each the other's parent
+                    if (itemToMove is ISequenceContainer movedContainer
+                        && IsSameOrNestedContainer(movedContainer, targetContainer))
                     {
-                        if (sourceContainer is SequenceContainer seqContainer &&
-                            currentIndex >= 0 && currentIndex < seqContainer.Items.Count &&
-                            targetIndex >= 0 && targetIndex <= seqContainer.Items.Count &&
-                            currentIndex != targetIndex)
+                        errorCode = 400;
+                        problem = "A container cannot be moved into itself";
+                        return;
+                    }
+
+                    if (!IsInCurrentSequence(targetContainer))
+                    {
+                        errorCode = 404;
+                        problem = TargetGoneError;
+                        return;
+                    }
+
+                    int index = offset;
+                    if (anchor != null)
+                    {
+                        int anchorIndex = targetContainer.Items.IndexOf(anchor);
+                        if (anchorIndex < 0)
                         {
-                            seqContainer.MoveWithinIntoSequenceBlocks(currentIndex, targetIndex);
+                            errorCode = 404;
+                            problem = TargetGoneError;
+                            return;
                         }
-                    });
-                    return MoveSuccess();
-                }
 
-                // The start, target and end areas are the root's only children and stay in place.
-                if (sourceContainer == mainContainer || targetContainer == mainContainer)
-                    return MoveError(400, "Items cannot be moved into or out of the sequence root");
+                        index = anchorIndex + offset;
+                    }
 
-                if (itemToMove is ISequenceContainer movedContainer && IsSameOrNestedContainer(movedContainer, targetContainer))
-                    return MoveError(400, "A container cannot be moved into itself");
+                    ISequenceContainer sourceContainer = null;
+                    FindItemContainer(mainContainer, itemToMove, ref sourceContainer);
+                    if (sourceContainer == null)
+                    {
+                        errorCode = 404;
+                        problem = "Item to move not found in sequence";
+                        return;
+                    }
 
-                if (!(targetContainer is SequenceContainer targetSeqContainer))
-                    return MoveError(400, "The target cannot hold items");
+                    // A reorder counts as a change too: swapping a Smart Exposure's filter switch and
+                    // exposure breaks it, and the root's areas have a fixed order
+                    problem = ItemPlacementProblem(sourceContainer) ?? ItemPlacementProblem(targetContainer);
+                    if (problem == null && targetContainer is not SequenceContainer)
+                        problem = "The target cannot hold items";
 
-                Application.Current.Dispatcher.Invoke(() =>
-                {
-                    // NINA's Remove/Add detach and re-attach the parent, like the existing add and
-                    // remove endpoints. The item stays tracked, so its ID does not change.
-                    if (sourceContainer is SequenceContainer sourceSeqContainer)
-                        sourceSeqContainer.Remove(itemToMove);
-                    else
-                        sourceContainer.Items.Remove(itemToMove);
+                    if (problem != null)
+                    {
+                        errorCode = 400;
+                        return;
+                    }
 
-                    targetSeqContainer.Add(itemToMove);
-                    int lastIndex = targetSeqContainer.Items.Count - 1;
-                    int destination = Math.Max(0, Math.Min(index, lastIndex));
-                    if (destination != lastIndex)
-                        targetSeqContainer.MoveWithinIntoSequenceBlocks(lastIndex, destination);
+                    var target = (SequenceContainer)targetContainer;
+                    if (sourceContainer == targetContainer)
+                    {
+                        int currentIndex = target.Items.IndexOf(itemToMove);
+                        int targetIndex = currentIndex < index ? index - 1 : index;
+                        bool moves = currentIndex >= 0 && targetIndex >= 0 && targetIndex <= target.Items.Count
+                            && currentIndex != targetIndex;
+                        if (moves)
+                            target.MoveWithinIntoSequenceBlocks(currentIndex, targetIndex);
+
+                        return;
+                    }
+
+                    if (sourceContainer is SequenceContainer source)
+                        DetachUnattached(source, itemToMove);
+
+                    // NINA's insert takes the item out of its old container and attaches it to the new
+                    // one under the container lock the running sequence also takes. The item stays
+                    // tracked, so its ID does not change.
+                    target.InsertIntoSequenceBlocks(Math.Max(0, Math.Min(index, target.Items.Count)), itemToMove);
                 });
 
-                return MoveSuccess();
+                return problem != null ? MoveError(errorCode, problem) : MoveSuccess();
             }
             catch (Exception ex)
             {
@@ -1242,9 +1484,10 @@ namespace TouchNStars.Server.Controllers
 
         /// <summary>
         /// Move a trigger to a position in a container's triggers, which may belong to another
-        /// container than its current one
+        /// container than its current one. The position is found as for MoveItem.
         /// </summary>
-        private ApiResponse MoveTrigger(ISequenceTrigger triggerToMove, ISequenceContainer targetContainer, int index)
+        private ApiResponse MoveTrigger(
+            ISequenceTrigger triggerToMove, ISequenceContainer targetContainer, ISequenceTrigger anchor, int offset)
         {
             try
             {
@@ -1252,19 +1495,64 @@ namespace TouchNStars.Server.Controllers
                 if (mainContainer == null)
                     return MoveError(400, "No sequence loaded");
 
-                if (!(FindTriggerContainer(mainContainer, triggerToMove) is SequenceContainer sourceContainer))
-                    return MoveError(404, "Trigger to move not found in sequence");
-                if (!(targetContainer is SequenceContainer targetSeqContainer))
-                    return MoveError(400, "The target cannot hold triggers");
+                int errorCode = 0;
+                string problem = null;
 
-                Application.Current.Dispatcher.Invoke(() =>
+                RunEdit(() =>
                 {
-                    MoveBetweenLists(sourceContainer.Triggers, targetSeqContainer.Triggers, triggerToMove, index);
-                    if (sourceContainer != targetSeqContainer)
-                        triggerToMove.AttachNewParent(targetSeqContainer);
+                    if (FindTriggerContainer(mainContainer, triggerToMove) is not SequenceContainer sourceContainer)
+                    {
+                        errorCode = 404;
+                        problem = "Trigger to move not found in sequence";
+                        return;
+                    }
+
+                    if (!IsInCurrentSequence(targetContainer))
+                    {
+                        errorCode = 404;
+                        problem = TargetGoneError;
+                        return;
+                    }
+
+                    int index = offset;
+                    if (anchor != null)
+                    {
+                        int anchorIndex = (targetContainer as SequenceContainer)?.Triggers.IndexOf(anchor) ?? -1;
+                        if (anchorIndex < 0)
+                        {
+                            errorCode = 404;
+                            problem = TargetGoneError;
+                            return;
+                        }
+
+                        index = anchorIndex + offset;
+                    }
+
+                    // A reorder within one container keeps legacy duplicates movable
+                    problem = FixedTriggersAndConditionsProblem(sourceContainer);
+                    if (problem == null && sourceContainer != targetContainer)
+                        problem = TriggerPlacementProblem(targetContainer, triggerToMove);
+
+                    if (problem != null)
+                    {
+                        errorCode = 400;
+                        return;
+                    }
+
+                    if (sourceContainer == targetContainer)
+                    {
+                        ReorderWithinList(sourceContainer.Triggers, triggerToMove, index);
+                        return;
+                    }
+
+                    // NINA's insert detaches the trigger from its old container and attaches it to the
+                    // new one under the container lock, in one step
+                    var target = (SequenceContainer)targetContainer;
+                    DetachUnattached(sourceContainer, triggerToMove);
+                    target.InsertIntoSequenceBlocks(Math.Max(0, Math.Min(index, target.Triggers.Count)), triggerToMove);
                 });
 
-                return MoveSuccess();
+                return problem != null ? MoveError(errorCode, problem) : MoveSuccess();
             }
             catch (Exception ex)
             {
@@ -1275,9 +1563,10 @@ namespace TouchNStars.Server.Controllers
 
         /// <summary>
         /// Move a condition to a position in a container's conditions, which may belong to another
-        /// container than its current one
+        /// container than its current one. The position is found as for MoveItem.
         /// </summary>
-        private ApiResponse MoveCondition(ISequenceCondition conditionToMove, ISequenceContainer targetContainer, int index)
+        private ApiResponse MoveCondition(
+            ISequenceCondition conditionToMove, ISequenceContainer targetContainer, ISequenceCondition anchor, int offset)
         {
             try
             {
@@ -1285,19 +1574,61 @@ namespace TouchNStars.Server.Controllers
                 if (mainContainer == null)
                     return MoveError(400, "No sequence loaded");
 
-                if (!(FindConditionContainer(mainContainer, conditionToMove) is SequenceContainer sourceContainer))
-                    return MoveError(404, "Condition to move not found in sequence");
-                if (!(targetContainer is SequenceContainer targetSeqContainer))
-                    return MoveError(400, "The target cannot hold conditions");
+                int errorCode = 0;
+                string problem = null;
 
-                Application.Current.Dispatcher.Invoke(() =>
+                RunEdit(() =>
                 {
-                    MoveBetweenLists(sourceContainer.Conditions, targetSeqContainer.Conditions, conditionToMove, index);
-                    if (sourceContainer != targetSeqContainer)
-                        conditionToMove.AttachNewParent(targetSeqContainer);
+                    if (FindConditionContainer(mainContainer, conditionToMove) is not SequenceContainer sourceContainer)
+                    {
+                        errorCode = 404;
+                        problem = "Condition to move not found in sequence";
+                        return;
+                    }
+
+                    if (!IsInCurrentSequence(targetContainer))
+                    {
+                        errorCode = 404;
+                        problem = TargetGoneError;
+                        return;
+                    }
+
+                    int index = offset;
+                    if (anchor != null)
+                    {
+                        int anchorIndex = (targetContainer as SequenceContainer)?.Conditions.IndexOf(anchor) ?? -1;
+                        if (anchorIndex < 0)
+                        {
+                            errorCode = 404;
+                            problem = TargetGoneError;
+                            return;
+                        }
+
+                        index = anchorIndex + offset;
+                    }
+
+                    problem = FixedTriggersAndConditionsProblem(sourceContainer);
+                    if (problem == null && sourceContainer != targetContainer)
+                        problem = ConditionPlacementProblem(targetContainer);
+
+                    if (problem != null)
+                    {
+                        errorCode = 400;
+                        return;
+                    }
+
+                    if (sourceContainer == targetContainer)
+                    {
+                        ReorderWithinList(sourceContainer.Conditions, conditionToMove, index);
+                        return;
+                    }
+
+                    var target = (SequenceContainer)targetContainer;
+                    DetachUnattached(sourceContainer, conditionToMove);
+                    target.InsertIntoSequenceBlocks(Math.Max(0, Math.Min(index, target.Conditions.Count)), conditionToMove);
                 });
 
-                return MoveSuccess();
+                return problem != null ? MoveError(errorCode, problem) : MoveSuccess();
             }
             catch (Exception ex)
             {
@@ -1385,35 +1716,40 @@ namespace TouchNStars.Server.Controllers
                         };
                     }
 
-                    // Check if target is a regular container (type name ends with "Container")
-                    // Only regular containers like SequentialContainer, StartAreaContainer, etc. can accept new items into them
-                    bool isRegularContainer = targetItem.GetType().Name.EndsWith("Container");
                     var targetContainer = targetItem as ISequenceContainer;
                     string createdItemId = null;
+                    string problem = null;
+                    bool targetGone = false;
 
-                    // When insertAfter is explicitly provided for a container target, the caller wants to
-                    // insert the new item as a sibling (before/after the container) rather than inside it.
-                    bool addInsideContainer = isRegularContainer && targetContainer != null && insertAfter == null;
+                    // A container target without insertAfter takes the new item inside; with insertAfter
+                    // the item goes before or after the container as a sibling. An immutable container
+                    // (Smart Exposure, the flat instructions) keeps getting it as a sibling, as before.
+                    bool addInsideContainer = targetContainer != null && insertAfter == null
+                        && (targetContainer is not IImmutableContainer || targetContainer is ISequenceRootContainer);
 
                     if (addInsideContainer)
                     {
                         // Add to container at position 0 (beginning)
-                        Application.Current.Dispatcher.Invoke(() =>
+                        RunEdit(() =>
                         {
+                            if (!IsInCurrentSequence(targetContainer))
+                            {
+                                targetGone = true;
+                                return;
+                            }
+
+                            problem = ItemPlacementProblem(targetContainer);
+                            if (problem != null)
+                                return;
+
                             var clonedItem = CloneSequenceItem(templateItem);
                             if (clonedItem != null)
                             {
-                                targetContainer.Add(clonedItem);
-
-                                // Move to position 0
                                 if (targetContainer is SequenceContainer seqContainer)
-                                {
-                                    int currentIndex = targetContainer.Items.Count - 1;  // Item was just added at the end
-                                    if (currentIndex > 0)
-                                    {
-                                        seqContainer.MoveWithinIntoSequenceBlocks(currentIndex, 0);
-                                    }
-                                }
+                                    seqContainer.InsertIntoSequenceBlocks(0, clonedItem);
+                                else
+                                    targetContainer.Add(clonedItem);
+
                                 // Track the newly added item and all its descendants
                                 createdItemId = TrackItemRecursive(clonedItem);
                             }
@@ -1477,39 +1813,46 @@ namespace TouchNStars.Server.Controllers
                             }
                         }
 
-                        // Check if parent is a regular container
-                        bool parentIsRegularContainer = parentContainer.GetType().Name.EndsWith("Container");
-                        if (!parentIsRegularContainer)
-                        {
-                            HttpContext.Response.StatusCode = 400;
-                            return new ApiResponse
-                            {
-                                Success = false,
-                                Error = $"Cannot add items to parent '{parentContainer.GetType().Name}'. Only regular containers accept new items.",
-                            };
-                        }
-
                         // Add the item before or after the target
-                        Application.Current.Dispatcher.Invoke(() =>
+                        RunEdit(() =>
                         {
+                            // The target's position is taken under the edit lock, an edit that ran
+                            // first may have moved or removed it
+                            int targetIndex = parentContainer.Items.IndexOf(targetItem);
+                            if (targetIndex < 0 || !IsInCurrentSequence(parentContainer))
+                            {
+                                targetGone = true;
+                                return;
+                            }
+
+                            problem = ItemPlacementProblem(parentContainer);
+                            if (problem != null)
+                                return;
+
                             var clonedItem = CloneSequenceItem(templateItem);
                             if (clonedItem != null)
                             {
-                                parentContainer.Add(clonedItem);
                                 if (parentContainer is SequenceContainer seqContainer)
                                 {
-                                    int currentIndex = parentContainer.Items.Count - 1;  // It was just added at the end
-                                    int targetIndex = indices[indices.Count - 1] + (shouldInsertAfter ? 1 : 0);  // Insert after or before target
-                                    if (targetIndex != currentIndex)
-                                    {
-                                        seqContainer.MoveWithinIntoSequenceBlocks(currentIndex, targetIndex);
-                                    }
+                                    int insertAt = targetIndex + (shouldInsertAfter ? 1 : 0);
+                                    seqContainer.InsertIntoSequenceBlocks(insertAt, clonedItem);
                                 }
+                                else
+                                {
+                                    parentContainer.Add(clonedItem);
+                                }
+
                                 // Track the newly added item and all its descendants
                                 createdItemId = TrackItemRecursive(clonedItem);
                             }
                         });
                     }
+
+                    if (targetGone)
+                        return MoveError(404, TargetGoneError);
+
+                    if (problem != null)
+                        return MoveError(400, problem);
 
                     HttpContext.Response.StatusCode = 200;
                     return new ApiResponse
@@ -1611,6 +1954,8 @@ namespace TouchNStars.Server.Controllers
                     }
 
                     string duplicatedObjectId = null;
+                    string problem = null;
+                    bool targetGone = false;
 
                     if (objType == ObjectType.Item)
                     {
@@ -1649,22 +1994,28 @@ namespace TouchNStars.Server.Controllers
                             }
                         }
 
-                        int itemIndex = indices[indices.Count - 1];
-                        Application.Current.Dispatcher.Invoke(() =>
+                        RunEdit(() =>
                         {
+                            // Looked up under the edit lock: the item may have been moved or removed
+                            int itemIndex = parentContainer.Items.IndexOf(itemToDuplicate);
+                            if (itemIndex < 0 || !IsInCurrentSequence(parentContainer))
+                            {
+                                targetGone = true;
+                                return;
+                            }
+
+                            problem = ItemPlacementProblem(parentContainer);
+                            if (problem != null)
+                                return;
+
                             ISequenceItem clonedItem = CloneSequenceItem(itemToDuplicate);
                             if (clonedItem != null)
                             {
-                                parentContainer.Add(clonedItem);
                                 if (parentContainer is SequenceContainer seqContainer)
-                                {
-                                    int targetIndex = itemIndex + 1;
-                                    int currentIndex = parentContainer.Items.Count - 1;
-                                    if (targetIndex < currentIndex)
-                                    {
-                                        seqContainer.MoveWithinIntoSequenceBlocks(currentIndex, targetIndex);
-                                    }
-                                }
+                                    seqContainer.InsertIntoSequenceBlocks(itemIndex + 1, clonedItem);
+                                else
+                                    parentContainer.Add(clonedItem);
+
                                 duplicatedObjectId = TrackItemRecursive(clonedItem);
                             }
                         });
@@ -1680,13 +2031,26 @@ namespace TouchNStars.Server.Controllers
                             return new ApiResponse { Success = false, Error = "Could not find parent container for trigger" };
                         }
 
-                        Application.Current.Dispatcher.Invoke(() =>
+                        RunEdit(() =>
                         {
+                            // The original may have been removed by an edit that ran first
+                            bool originalGone = parentItemContainer is SequenceContainer holder
+                                && !holder.Triggers.Contains(triggerToDuplicate);
+                            if (originalGone || !IsInCurrentSequence(parentItemContainer))
+                            {
+                                targetGone = true;
+                                return;
+                            }
+
                             var clonedTrigger = triggerToDuplicate.Clone() as ISequenceTrigger;
+                            problem = clonedTrigger != null ? TriggerPlacementProblem(parentItemContainer, clonedTrigger) : null;
+                            if (problem != null)
+                                return;
+
                             if (clonedTrigger != null && parentItemContainer is SequenceContainer seqContainer)
                             {
-                                seqContainer.Triggers.Add(clonedTrigger);
-                                clonedTrigger.AttachNewParent(parentItemContainer);
+                                // NINA's insert attaches the parent under the container lock the running sequence also takes
+                                seqContainer.InsertIntoSequenceBlocks(seqContainer.Triggers.Count, clonedTrigger);
 
                                 // Initialize the trigger to compute derived/dynamic properties
                                 try
@@ -1723,13 +2087,25 @@ namespace TouchNStars.Server.Controllers
                             return new ApiResponse { Success = false, Error = "Could not find parent container for condition" };
                         }
 
-                        Application.Current.Dispatcher.Invoke(() =>
+                        RunEdit(() =>
                         {
+                            // The original may have been removed by an edit that ran first
+                            bool originalGone = parentItemContainer is SequenceContainer holder
+                                && !holder.Conditions.Contains(conditionToDuplicate);
+                            if (originalGone || !IsInCurrentSequence(parentItemContainer))
+                            {
+                                targetGone = true;
+                                return;
+                            }
+
                             var clonedCondition = conditionToDuplicate.Clone() as ISequenceCondition;
+                            problem = ConditionPlacementProblem(parentItemContainer);
+                            if (problem != null)
+                                return;
+
                             if (clonedCondition != null && parentItemContainer is SequenceContainer seqContainer)
                             {
-                                seqContainer.Conditions.Add(clonedCondition);
-                                clonedCondition.AttachNewParent(parentItemContainer);
+                                seqContainer.InsertIntoSequenceBlocks(seqContainer.Conditions.Count, clonedCondition);
 
                                 // Initialize the condition to compute derived/dynamic properties
                                 try
@@ -1756,6 +2132,12 @@ namespace TouchNStars.Server.Controllers
                         });
                     }
 
+                    if (targetGone)
+                        return MoveError(404, TargetGoneError);
+
+                    if (problem != null)
+                        return MoveError(400, problem);
+
                     HttpContext.Response.StatusCode = 200;
                     return new ApiResponse
                     {
@@ -1781,7 +2163,7 @@ namespace TouchNStars.Server.Controllers
 
         /// <summary>
         /// Internal method to add a trigger to a sequence item by ID
-        /// itemId: ID of the item to add trigger to
+        /// targetId: ID of the container to append the trigger to, or of a trigger to insert it next to
         /// triggerType: Type name of the trigger to add
         /// </summary>
         private ApiResponse AddTrigger(string targetId, string triggerType, bool? insertAfter = null)
@@ -1813,7 +2195,6 @@ namespace TouchNStars.Server.Controllers
                 {
                     // targetId may be an existing trigger (insert before/after it) or a container (append)
                     ISequenceContainer container;
-                    int? insertIndex = null;
 
                     var existingTrigger = FindObjectById(targetId) as ISequenceTrigger;
                     if (existingTrigger != null)
@@ -1829,11 +2210,6 @@ namespace TouchNStars.Server.Controllers
                         {
                             HttpContext.Response.StatusCode = 404;
                             return new ApiResponse { Success = false, Error = $"Could not find container for trigger ID: {targetId}" };
-                        }
-                        if (container is SequenceContainer seqCont)
-                        {
-                            int idx = seqCont.Triggers.IndexOf(existingTrigger);
-                            insertIndex = idx + ((insertAfter ?? true) ? 1 : 0);
                         }
                     }
                     else
@@ -1901,22 +2277,42 @@ namespace TouchNStars.Server.Controllers
 
                     // Add trigger to item
                     string createdTriggerId = null;
-                    Application.Current.Dispatcher.Invoke(() =>
+                    string problem = null;
+                    bool targetGone = false;
+                    RunEdit(() =>
                     {
-                        if (container is SequenceContainer seqContainer)
+                        if (!IsInCurrentSequence(container))
                         {
-                            if (insertIndex.HasValue)
+                            targetGone = true;
+                            return;
+                        }
+
+                        // The position next to an existing trigger is taken under the edit lock, so a
+                        // trigger another client removed or moved to another container meanwhile answers 404
+                        int? insertIndex = null;
+                        if (existingTrigger != null && container is SequenceContainer anchorHolder)
+                        {
+                            int anchorIndex = anchorHolder.Triggers.IndexOf(existingTrigger);
+                            if (anchorIndex < 0)
                             {
-                                int idx = Math.Max(0, Math.Min(insertIndex.Value, seqContainer.Triggers.Count));
-                                seqContainer.Triggers.Insert(idx, clonedTrigger);
-                            }
-                            else
-                            {
-                                seqContainer.Triggers.Add(clonedTrigger);
+                                targetGone = true;
+                                return;
                             }
 
-                            // Attach parent reference - this is crucial for many triggers to work properly
-                            clonedTrigger.AttachNewParent(container);
+                            insertIndex = anchorIndex + ((insertAfter ?? true) ? 1 : 0);
+                        }
+
+                        problem = TriggerPlacementProblem(container, clonedTrigger);
+                        if (problem != null)
+                            return;
+
+                        if (container is SequenceContainer seqContainer)
+                        {
+                            // NINA's insert attaches the parent, which many triggers need, under the
+                            // container lock the running sequence also takes
+                            int count = seqContainer.Triggers.Count;
+                            int idx = Math.Max(0, Math.Min(insertIndex ?? count, count));
+                            seqContainer.InsertIntoSequenceBlocks(idx, clonedTrigger);
 
                             // Initialize the trigger to compute derived/dynamic properties
                             try
@@ -1943,6 +2339,12 @@ namespace TouchNStars.Server.Controllers
                         // Track the trigger with ID
                         createdTriggerId = TrackTrigger(clonedTrigger);
                     });
+
+                    if (targetGone)
+                        return MoveError(404, TargetGoneError);
+
+                    if (problem != null)
+                        return MoveError(400, problem);
 
                     HttpContext.Response.StatusCode = 200;
                     return new ApiResponse
@@ -2034,27 +2436,40 @@ namespace TouchNStars.Server.Controllers
                     }
 
                     bool removed = false;
-                    Application.Current.Dispatcher.Invoke(() =>
+                    string problem = null;
+                    RunEdit(() =>
                     {
                         if (objType == ObjectType.Item)
                         {
                             var obj = FindObjectById(id) as ISequenceItem;
+                            ISequenceContainer parent = null;
                             if (obj != null)
+                                FindItemContainer(mainContainer, obj, ref parent);
+
+                            problem = parent != null ? ItemPlacementProblem(parent) : null;
+                            if (obj != null && problem == null)
                                 removed = RemoveItemRecursive(mainContainer, obj);
                         }
                         else if (objType == ObjectType.Trigger)
                         {
                             var obj = FindObjectById(id) as ISequenceTrigger;
-                            if (obj != null)
+                            var parent = obj != null ? FindTriggerContainer(mainContainer, obj) : null;
+                            problem = parent != null ? FixedTriggersAndConditionsProblem(parent) : null;
+                            if (obj != null && problem == null)
                                 removed = RemoveTriggerRecursive(mainContainer, obj);
                         }
                         else if (objType == ObjectType.Condition)
                         {
                             var obj = FindObjectById(id) as ISequenceCondition;
-                            if (obj != null)
+                            var parent = obj != null ? FindConditionContainer(mainContainer, obj) : null;
+                            problem = parent != null ? FixedTriggersAndConditionsProblem(parent) : null;
+                            if (obj != null && problem == null)
                                 removed = RemoveConditionRecursive(mainContainer, obj);
                         }
                     });
+
+                    if (problem != null)
+                        return MoveError(400, problem);
 
                     if (!removed)
                     {
@@ -2102,7 +2517,7 @@ namespace TouchNStars.Server.Controllers
 
         /// <summary>
         /// Internal method to add a condition to a sequence item by ID
-        /// itemId: ID of the item to add condition to
+        /// targetId: ID of the container to append the condition to, or of a condition to insert it next to
         /// conditionType: Type name of the condition to add
         /// </summary>
         private ApiResponse AddCondition(string targetId, string conditionType, bool? insertAfter = null)
@@ -2134,7 +2549,6 @@ namespace TouchNStars.Server.Controllers
                 {
                     // targetId may be an existing condition (insert before/after it) or a container (append)
                     ISequenceContainer container;
-                    int? insertIndex = null;
 
                     var existingCondition = FindObjectById(targetId) as ISequenceCondition;
                     if (existingCondition != null)
@@ -2150,11 +2564,6 @@ namespace TouchNStars.Server.Controllers
                         {
                             HttpContext.Response.StatusCode = 404;
                             return new ApiResponse { Success = false, Error = $"Could not find container for condition ID: {targetId}" };
-                        }
-                        if (container is SequenceContainer seqCont)
-                        {
-                            int idx = seqCont.Conditions.IndexOf(existingCondition);
-                            insertIndex = idx + ((insertAfter ?? true) ? 1 : 0);
                         }
                     }
                     else
@@ -2222,22 +2631,42 @@ namespace TouchNStars.Server.Controllers
 
                     // Add condition to item
                     string createdConditionId = null;
-                    Application.Current.Dispatcher.Invoke(() =>
+                    string problem = null;
+                    bool targetGone = false;
+                    RunEdit(() =>
                     {
-                        if (container is SequenceContainer seqContainer)
+                        if (!IsInCurrentSequence(container))
                         {
-                            if (insertIndex.HasValue)
+                            targetGone = true;
+                            return;
+                        }
+
+                        // The position next to an existing condition is taken under the edit lock, so a
+                        // condition another client removed or moved to another container meanwhile answers 404
+                        int? insertIndex = null;
+                        if (existingCondition != null && container is SequenceContainer anchorHolder)
+                        {
+                            int anchorIndex = anchorHolder.Conditions.IndexOf(existingCondition);
+                            if (anchorIndex < 0)
                             {
-                                int idx = Math.Max(0, Math.Min(insertIndex.Value, seqContainer.Conditions.Count));
-                                seqContainer.Conditions.Insert(idx, clonedCondition);
-                            }
-                            else
-                            {
-                                seqContainer.Conditions.Add(clonedCondition);
+                                targetGone = true;
+                                return;
                             }
 
-                            // Attach parent reference - this is crucial for many conditions to work properly
-                            clonedCondition.AttachNewParent(container);
+                            insertIndex = anchorIndex + ((insertAfter ?? true) ? 1 : 0);
+                        }
+
+                        problem = ConditionPlacementProblem(container);
+                        if (problem != null)
+                            return;
+
+                        if (container is SequenceContainer seqContainer)
+                        {
+                            // NINA's insert attaches the parent, which many conditions need, under the
+                            // container lock the running sequence also takes
+                            int count = seqContainer.Conditions.Count;
+                            int idx = Math.Max(0, Math.Min(insertIndex ?? count, count));
+                            seqContainer.InsertIntoSequenceBlocks(idx, clonedCondition);
 
                             // Initialize the condition to compute derived/dynamic properties
                             // Many NINA conditions (e.g., MoonAltitudeCondition) need this to calculate
@@ -2266,6 +2695,12 @@ namespace TouchNStars.Server.Controllers
                         // Track the condition with ID
                         createdConditionId = TrackCondition(clonedCondition);
                     });
+
+                    if (targetGone)
+                        return MoveError(404, TargetGoneError);
+
+                    if (problem != null)
+                        return MoveError(400, problem);
 
                     HttpContext.Response.StatusCode = 200;
                     return new ApiResponse
@@ -2628,6 +3063,7 @@ namespace TouchNStars.Server.Controllers
                 try
                 {
                     bool refused = false;
+                    string problem = null;
                     Application.Current.Dispatcher.Invoke(() =>
                     {
                         if (string.Equals(propertyName, "Status", StringComparison.OrdinalIgnoreCase)
@@ -2635,6 +3071,19 @@ namespace TouchNStars.Server.Controllers
                         {
                             refused = true;
                             return;
+                        }
+
+                        if (IsLinkedTemplateContent(obj))
+                        {
+                            problem = LinkedTemplateContentError;
+                            return;
+                        }
+
+                        if (string.Equals(propertyName, "Status", StringComparison.OrdinalIgnoreCase))
+                        {
+                            problem = StatusChangeProblem(obj, value);
+                            if (problem != null)
+                                return;
                         }
 
                         // Handle flat aliases for WaitLoopData fields (mirrors GetPropertyInfo flattening).
@@ -2790,6 +3239,9 @@ namespace TouchNStars.Server.Controllers
                     {
                         return RunningConflict("Cannot change the status of an item while the sequence runs it");
                     }
+
+                    if (problem != null)
+                        return MoveError(400, problem);
 
                     HttpContext.Response.StatusCode = 200;
                     return new ApiResponse
@@ -3389,6 +3841,7 @@ namespace TouchNStars.Server.Controllers
                 try
                 {
                     bool refused = false;
+                    string problem = null;
                     Application.Current.Dispatcher.Invoke(() =>
                     {
                         // Enabling writes Created and disabling Disabled, either would replace Running.
@@ -3397,6 +3850,17 @@ namespace TouchNStars.Server.Controllers
                             refused = true;
                             return;
                         }
+
+                        if (IsLinkedTemplateContent(obj))
+                        {
+                            problem = LinkedTemplateContentError;
+                            return;
+                        }
+
+                        // As NINA's own switch: enabling brings back only a disabled instruction, a
+                        // finished one stays finished instead of running again
+                        if (enabled && obj is ISequenceEntity { Status: not NINA.Core.Enum.SequenceEntityStatus.DISABLED })
+                            return;
 
                         // Use the Status property: DISABLED when disabled, CREATED when enabled
                         // Works for all sequence items including containers (Sequential, Parallel, Target)
@@ -3447,6 +3911,9 @@ namespace TouchNStars.Server.Controllers
                     {
                         return RunningConflict("Cannot enable or disable an item while the sequence runs it");
                     }
+
+                    if (problem != null)
+                        return MoveError(400, problem);
 
                     HttpContext.Response.StatusCode = 200;
                     return new ApiResponse
@@ -3682,17 +4149,18 @@ namespace TouchNStars.Server.Controllers
 
                     // The root container's DetachCommand asks for confirmation in a NINA message box,
                     // which blocks this request on Windows until someone clicks it at the PC.
-                    // Load a fresh empty sequence instead.
-                    Application.Current.Dispatcher.Invoke(() =>
+                    // Load a fresh empty sequence instead, with what NINA's clear also resets.
+                    RunEdit(() =>
                     {
-                        var root = factory.GetContainer<SequenceRootContainer>();
-                        root.Add(factory.GetContainer<StartAreaContainer>());
-                        root.Add(factory.GetContainer<TargetAreaContainer>());
-                        root.Add(factory.GetContainer<EndAreaContainer>());
+#if PINS
+                        NINA.Sequencer.Logic.UserSymbol.ClearUserSymbols();
+#endif
+                        var root = CreateSequenceRoot(factory, null);
                         sequenceMediator.SetAdvancedSequence(root);
+                        ResetIdCounterAndMap();
+                        string title = NINA.Core.Locale.Loc.Instance["Lbl_SequenceContainer_SequenceRootContainer_Name"];
+                        FinishSequenceSwitch(root, title);
                     });
-
-                    ResetIdCounterAndMap();
 
                     HttpContext.Response.StatusCode = 200;
                     return new ApiResponse
@@ -3748,10 +4216,9 @@ namespace TouchNStars.Server.Controllers
                         return RunningConflict("Cannot reset the sequence while it is running");
                     }
 
-                    Application.Current.Dispatcher.Invoke(() =>
-                    {
-                        mainContainer.ResetProgressCommand?.Execute(null);
-                    });
+                    // The root's ResetProgressCommand asks for confirmation in a NINA message box, which
+                    // waits for an answer and defaults to No; reset directly, as the Advanced API does
+                    Application.Current.Dispatcher.Invoke(mainContainer.ResetAll);
 
                     HttpContext.Response.StatusCode = 200;
                     return new ApiResponse
@@ -4052,6 +4519,83 @@ namespace TouchNStars.Server.Controllers
                 return new ApiResponse { Success = false, Error = ex.Message, StatusCode = 400, Type = "Error" };
             }
         }
+
+        /// <summary>
+        /// A new sequence with the start, target and end areas and content, if any, in the target
+        /// area, as NINA builds it for a loaded target or template
+        /// </summary>
+        private static SequenceRootContainer CreateSequenceRoot(ISequencerFactory factory, ISequenceContainer content)
+        {
+            var root = factory.GetContainer<SequenceRootContainer>();
+            root.Name = NINA.Core.Locale.Loc.Instance["LblAdvancedSequenceTitle"];
+            root.Add(factory.GetContainer<StartAreaContainer>());
+
+            var targetArea = factory.GetContainer<TargetAreaContainer>();
+            if (content != null)
+                targetArea.Add(content);
+
+            root.Add(targetArea);
+            root.Add(factory.GetContainer<EndAreaContainer>());
+
+            return root;
+        }
+
+        /// <summary>
+        /// The rest of NINA's sequence switch, on the UI thread after SetAdvancedSequence. Sequence2VM
+        /// keeps the previous file's save path until the root's SequenceTitle changes, and NINA's own
+        /// save would then overwrite that file; the title is set in two steps so that the change is
+        /// raised even when the new sequence carries the same one.
+        /// </summary>
+        private void FinishSequenceSwitch(ISequenceRootContainer root, string title)
+        {
+            root.SequenceTitle = title + " ";
+            root.SequenceTitle = title;
+
+            // The sequence is switched already; like NINA's load, a failure here is only logged
+            try
+            {
+#if PINS
+                ResolveLinkedTemplates(root, 0);
+#endif
+                root.Validate();
+            }
+            catch (Exception ex)
+            {
+                Logger.Error($"Refreshing the linked templates or validating the new sequence failed: {ex}");
+            }
+
+            GetSequence2VM()?.ClearHasChanged();
+        }
+
+#if PINS
+        /// <summary>
+        /// As NINA's Sequence2VM after a load: refreshes the link state of the linked templates from
+        /// the template library, and the content of those already filled. The others are filled when
+        /// they are expanded or run, as in NINA. Templates with open edits are left alone.
+        /// </summary>
+        private static void ResolveLinkedTemplates(ISequenceContainer container, int depth)
+        {
+            if (depth > 64)
+            {
+                Logger.Warning("Linked template refresh stopped because the linked template nesting is too deep.");
+                return;
+            }
+
+            if (container is LinkedTemplateContainer linkedTemplate)
+            {
+                if (linkedTemplate.HasOpenEdits)
+                    return;
+
+                if (linkedTemplate.IsMaterialized)
+                    linkedTemplate.TryResolveTemplate();
+                else
+                    linkedTemplate.RefreshLinkState();
+            }
+
+            foreach (var child in container.GetItemsSnapshot().OfType<ISequenceContainer>())
+                ResolveLinkedTemplates(child, depth + 1);
+        }
+#endif
 
         /// <summary>
         /// Helper method to get the main sequence container from the sequence mediator.
@@ -4396,7 +4940,7 @@ namespace TouchNStars.Server.Controllers
         /// </summary>
         private ISequenceItem FindItemById(string id)
         {
-            return TryGetTracked(id, out var tracked) && tracked.Type == ObjectType.Item
+            return TryGetCurrent(id, out var tracked) && tracked.Type == ObjectType.Item
                 ? tracked.Value as ISequenceItem
                 : null;
         }
@@ -4406,7 +4950,7 @@ namespace TouchNStars.Server.Controllers
         /// </summary>
         private ObjectType? GetObjectType(string id)
         {
-            return TryGetTracked(id, out var tracked) ? tracked.Type : null;
+            return TryGetCurrent(id, out var tracked) ? tracked.Type : null;
         }
 
         /// <summary>
@@ -4414,7 +4958,92 @@ namespace TouchNStars.Server.Controllers
         /// </summary>
         private object FindObjectById(string id)
         {
-            return TryGetTracked(id, out var tracked) ? tracked.Value : null;
+            return TryGetCurrent(id, out var tracked) ? tracked.Value : null;
+        }
+
+        /// <summary>
+        /// Looks an ID up for an endpoint that reads or changes its object. An ID only counts while
+        /// its object belongs to the sequence NINA has loaded now: after a load through NINA, the
+        /// Advanced API or MCP, or once the object was removed, the old ID answers "not found"
+        /// instead of changing an object the sequence no longer runs.
+        /// </summary>
+        private static bool TryGetCurrent(string id, out TrackedObject tracked)
+        {
+            tracked = null;
+            var root = GetMainContainer();
+
+            // Without a root (no sequence, or the lookup failed for a moment) the IDs stay as they are
+            if (root == null)
+                return false;
+
+            EnsureIdScope(root);
+            if (!TryGetTracked(id, out tracked))
+                return false;
+
+            if (BelongsToSequence(tracked.Value, root))
+                return true;
+
+            UntrackObject(tracked.Value);
+            tracked = null;
+            return false;
+        }
+
+        /// <summary>
+        /// Whether obj hangs in the tree of root. Follows the parents first; an object whose parent
+        /// chain ends elsewhere is looked for in the tree once more, for plugins that add children
+        /// without attaching them.
+        /// </summary>
+        private static bool BelongsToSequence(object obj, ISequenceRootContainer root)
+        {
+            if (ReferenceEquals(obj, root))
+                return true;
+
+            if (obj is not ISequenceEntity entity)
+                return false;
+
+            ISequenceContainer top = null;
+            int depth = 0;
+            for (var parent = entity.Parent; parent != null && depth < 256; parent = parent.Parent, depth++)
+                top = parent;
+
+            if (ReferenceEquals(top, root))
+                return true;
+
+            try
+            {
+                return ContainsEntity(root, entity, 0);
+            }
+            catch (InvalidOperationException)
+            {
+                // The tree changed while it was searched: keep the ID rather than drop a valid one
+                return true;
+            }
+        }
+
+        private static bool ContainsEntity(ISequenceContainer container, ISequenceEntity entity, int depth)
+        {
+            if (depth > 64)
+                return false;
+
+            if (container is SequenceContainer seqContainer)
+            {
+                if (entity is ISequenceTrigger trigger && seqContainer.Triggers.Contains(trigger))
+                    return true;
+
+                if (entity is ISequenceCondition condition && seqContainer.Conditions.Contains(condition))
+                    return true;
+            }
+
+            foreach (var item in container.Items)
+            {
+                if (ReferenceEquals(item, entity))
+                    return true;
+
+                if (item is ISequenceContainer child && ContainsEntity(child, entity, depth + 1))
+                    return true;
+            }
+
+            return false;
         }
 
         /// <summary>
