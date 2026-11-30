@@ -16,6 +16,7 @@
 - Keep advertising the `_touchnstars._tcp` service and its active port on
   Linux while sharing hostname ownership with the system Avahi daemon.
 - Manual mount control works with mounts that are neither INDI nor pins' native OnStepX driver, e.g. ASCOM Alpaca: `/ws/mount-control` moves them through NINA's telescope mediator and reports parked or fixed axes as errors, and `/api/indi/mount/slew-rates` describes their AxisRates (one range continuous, fixed or gapped rates as discrete steps) for `POST /api/indi/mount/slew-rate`; previously the pad answered "No mount is currently connected"
+- Raw image region statistics for the prepared image and the image history use the same bayer pattern as `/api/raw-image/prepared` and `/api/raw-image/history`: the pattern set in the profile, with Auto the frame's own pattern, else the connected camera's. With None, or Auto and no pattern anywhere, a colour frame is measured as one `L` channel
 
 ## 1.6.4.0
 - fix(phd2): `set-algo-param` sends the value unchanged instead of adding 0.001, so 100 % weights can be set again (#116)
