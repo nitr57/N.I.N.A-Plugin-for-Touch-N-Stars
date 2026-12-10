@@ -1,5 +1,6 @@
 [
   { "Name": "indi_aagsolo_weather", "Label": "AAG Solo Weather", "Type": "weather" },
+  { "Name": "indi_astromech_lpm", "Label": "Astromechanics LPM", "Type": "weather" },
   { "Name": "indi_hitech_weather", "Label": "Hitech Weather", "Type": "weather" },
   { "Name": "indi_mbox_weather", "Label": "MBox Weather", "Type": "weather" },
   { "Name": "indi_meta_weather", "Label": "Meta Weather", "Type": "weather" },

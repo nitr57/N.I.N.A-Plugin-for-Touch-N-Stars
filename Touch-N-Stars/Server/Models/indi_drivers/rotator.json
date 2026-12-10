@@ -1,8 +1,17 @@
 [
   { "Name": "indi_camelot_rotator", "Label": "Camelot Rotator", "Type": "rotator" },
+  { "Name": "indi_deepskydad_fr1", "Label": "DeepSkyDad FR1", "Type": "rotator" },
   { "Name": "indi_falcon_rotator", "Label": "Falcon Rotator", "Type": "rotator" },
   { "Name": "indi_falconv2_rotator", "Label": "Falcon v2 Rotator", "Type": "rotator" },
+  { "Name": "indi_gemini_focus", "Label": "Gemini Focusing Rotator", "Type": "rotator" },
+  { "Name": "indi_iafscaa_focus", "Label": "iOptron Focusing Rotator", "Type": "rotator" },
   { "Name": "indi_nframe_rotator", "Label": "NFrame Rotator", "Type": "rotator" },
+  { "Name": "indi_nightcrawler_focus", "Label": "NightCrawler", "Type": "rotator" },
+  { "Name": "indi_planewave_rotator", "Label": "PlaneWave Rotator", "Type": "rotator" },
   { "Name": "indi_pyxis_rotator", "Label": "Pyxis Rotator", "Type": "rotator" },
-  { "Name": "indi_simulator_rotator", "Label": "Simulator Rotator", "Type": "rotator" }
+  { "Name": "indi_simulator_rotator", "Label": "Simulator Rotator", "Type": "rotator" },
+  { "Name": "indi_wanderer_lite_rotator", "Label": "Wanderer Rotator Lite", "Type": "rotator" },
+  { "Name": "indi_wanderer_rotator_lite_v2", "Label": "Wanderer Rotator Lite V2", "Type": "rotator" },
+  { "Name": "indi_wanderer_rotator_mini", "Label": "Wanderer Rotator Mini V1-2", "Type": "rotator" },
+  { "Name": "indi_wanderer_rotator_pro_v2", "Label": "Wanderer Rotator Pro V2", "Type": "rotator" }
 ]

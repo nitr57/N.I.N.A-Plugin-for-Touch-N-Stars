@@ -5,5 +5,11 @@
   { "Name": "indi_gemini_flatpanel", "Label": "Gemini Flat Panel", "Type": "flatpanel" },
   { "Name": "indi_giotto", "Label": "GIOTTO Flat Panel", "Type": "flatpanel" },
   { "Name": "indi_pegasus_flatmaster", "Label": "Pegasus FlatMaster", "Type": "flatpanel" },
-  { "Name": "indi_simulator_lightpanel", "Label": "Simulator Light Panel", "Type": "flatpanel" }
+  { "Name": "indi_pegasus_flatmaster_neo", "Label": "Pegasus FlatMaster Neo", "Type": "flatpanel" },
+  { "Name": "indi_pegasus_flatmaster_wifi", "Label": "Pegasus FlatMaster WiFi", "Type": "flatpanel" },
+  { "Name": "indi_simulator_lightpanel", "Label": "Simulator Light Panel", "Type": "flatpanel" },
+  { "Name": "indi_snapcap", "Label": "SnapCap", "Type": "flatpanel" },
+  { "Name": "indi_wanderer_cover", "Label": "Wanderer Cover V3", "Type": "flatpanel" },
+  { "Name": "indi_wanderercover_v4_ec", "Label": "WandererCover V4-EC", "Type": "flatpanel" },
+  { "Name": "indi_wanderercover_v4_pro_ec", "Label": "WandererCover V4 Pro-EC", "Type": "flatpanel" }
 ]

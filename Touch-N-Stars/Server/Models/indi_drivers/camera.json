@@ -1,4 +1,5 @@
 [
+  { "Name": "indi_alpaca_ccd", "Label": "Alpaca CCD", "Type": "camera" },
   { "Name": "indi_apogee_ccd", "Label": "Apogee CCD", "Type": "camera" },
   { "Name": "indi_canon_ccd", "Label": "Canon DSLR", "Type": "camera" },
   { "Name": "indi_dsi_ccd", "Label": "Meade DSI", "Type": "camera" },
@@ -15,7 +16,9 @@
   { "Name": "indi_pentax_ccd", "Label": "Pentax DSLR", "Type": "camera" },
   { "Name": "indi_qsi_ccd", "Label": "QSI CCD", "Type": "camera" },
   { "Name": "indi_sbig_ccd", "Label": "SBIG CCD", "Type": "camera" },
+  { "Name": "indi_seestar_ccd", "Label": "Seestar CCD", "Type": "camera" },
   { "Name": "indi_simulator_ccd", "Label": "CCD Simulator", "Type": "camera" },
+  { "Name": "indi_simulator_guide", "Label": "Guide Simulator", "Type": "camera" },
   { "Name": "indi_sony_ccd", "Label": "Sony DSLR", "Type": "camera" },
   { "Name": "indi_starshootg_ccd", "Label": "Orion StarShoot G", "Type": "camera" },
   { "Name": "indi_sx_ccd", "Label": "Starlight Xpress SX", "Type": "camera" },

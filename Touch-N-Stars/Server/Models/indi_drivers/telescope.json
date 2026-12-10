@@ -1,5 +1,6 @@
 [
   { "Name": "indi_alluna_tcs2", "Label": "Alluna TCS2", "Type": "telescope" },
+  { "Name": "indi_alpaca_telescope", "Label": "Alpaca Telescope", "Type": "telescope" },
   { "Name": "indi_astrotrac_telescope", "Label": "AstroTrac Telescope", "Type": "telescope" },
   { "Name": "indi_celestron_gps", "Label": "Celestron GPS", "Type": "telescope" },
   { "Name": "indi_crux_mount", "Label": "Crux Mount", "Type": "telescope" },
@@ -11,9 +12,11 @@
   { "Name": "indi_ioptronv3_telescope", "Label": "iOptron v3 Telescope", "Type": "telescope" },
   { "Name": "indi_lx200_10micron", "Label": "LX200 10Micron", "Type": "telescope" },
   { "Name": "indi_lx200_16", "Label": "LX200 16", "Type": "telescope" },
+  { "Name": "indi_lx200_esp32go", "Label": "ESP32go", "Type": "telescope" },
   { "Name": "indi_lx200_OnStep", "Label": "LX200 OnStep", "Type": "telescope" },
   { "Name": "indi_lx200_OpenAstroTech", "Label": "LX200 OpenAstroTech", "Type": "telescope" },
   { "Name": "indi_lx200_pegasus_nyx101", "Label": "LX200 Pegasus NYX101", "Type": "telescope" },
+  { "Name": "indi_lx200_proxisky", "Label": "Proxisky UMi", "Type": "telescope" },
   { "Name": "indi_lx200_TeenAstro", "Label": "LX200 TeenAstro", "Type": "telescope" },
   { "Name": "indi_lx200am5", "Label": "LX200 AM5", "Type": "telescope" },
   { "Name": "indi_lx200ap_legacy", "Label": "LX200 Astro-Physics Legacy", "Type": "telescope" },
@@ -29,6 +32,7 @@
   { "Name": "indi_lx200pulsar2", "Label": "LX200 Pulsar2", "Type": "telescope" },
   { "Name": "indi_lx200ss2000pc", "Label": "LX200 SS2000PC", "Type": "telescope" },
   { "Name": "indi_lx200zeq25", "Label": "LX200 ZEQ25", "Type": "telescope" },
+  { "Name": "indi_mxhd_telescope", "Label": "MX-HD Telescope", "Type": "telescope" },
   { "Name": "indi_paramount_telescope", "Label": "Paramount Telescope", "Type": "telescope" },
   { "Name": "indi_planewave_telescope", "Label": "PlaneWave Telescope", "Type": "telescope" },
   { "Name": "indi_pmc8_telescope", "Label": "PMC8 Telescope", "Type": "telescope" },
@@ -39,5 +43,6 @@
   { "Name": "indi_skywatcherAltAzMount", "Label": "SkyWatcher AltAz Mount", "Type": "telescope" },
   { "Name": "indi_synscan_telescope", "Label": "SynScan Telescope", "Type": "telescope" },
   { "Name": "indi_synscanlegacy_telescope", "Label": "SynScan Legacy Telescope", "Type": "telescope" },
-  { "Name": "indi_temma_telescope", "Label": "Temma Telescope", "Type": "telescope" }
+  { "Name": "indi_temma_telescope", "Label": "Temma Telescope", "Type": "telescope" },
+  { "Name": "indi_touptek_sh20", "Label": "TOUPTEK SH20", "Type": "telescope" }
 ]
