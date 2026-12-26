@@ -87,7 +87,7 @@ public class NightSummaryController : WebApiController
     /// </summary>
     private static readonly HashSet<string> SecretSettingsFields = new(StringComparer.Ordinal)
     {
-        "SmtpPassword", "DiscordWebhookUrl", "PushoverAppToken", "PushoverUserKey"
+        "SmtpPassword", "DiscordWebhookUrl", "PushoverAppToken", "PushoverUserKey", "DashboardApiKey"
     };
 
     private static void MaskSecrets(Dictionary<string, object> dict)
