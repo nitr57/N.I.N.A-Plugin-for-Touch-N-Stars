@@ -7,6 +7,7 @@ using NINA.INDI;
 using NINA.INDI.Devices;
 using System;
 using System.Collections.Generic;
+using System.Runtime.ExceptionServices;
 using System.Text.Json;
 using System.Threading.Tasks;
 using TouchNStars.Server.Models;
@@ -210,16 +211,35 @@ public class MountControlSocket : WebSocketModule
         });
     }
 
-    /// <summary>Stops both axes; a failure on the first does not keep the second from being stopped, and is thrown afterwards.</summary>
+    /// <summary>
+    /// Stops both axes at the same time, since a stop can wait seconds for the driver's answer. Throws after both ended
+    /// when one failed, with the messages of both when both did.
+    /// </summary>
     internal static void StopAll(Action<TelescopeAxes, int> move)
     {
+        var primary = Task.Run(() => move(TelescopeAxes.Primary, 0));
+        Exception secondaryError = null;
         try
         {
-            move(TelescopeAxes.Primary, 0);
-        }
-        finally
-        {
             move(TelescopeAxes.Secondary, 0);
+        }
+        catch (Exception ex)
+        {
+            secondaryError = ex;
+        }
+
+        try
+        {
+            primary.GetAwaiter().GetResult();
+        }
+        catch (Exception primaryError) when (secondaryError != null)
+        {
+            throw new InvalidOperationException($"{primaryError.Message}. {secondaryError.Message}", new AggregateException(primaryError, secondaryError));
+        }
+
+        if (secondaryError != null)
+        {
+            ExceptionDispatchInfo.Throw(secondaryError);
         }
     }
 
