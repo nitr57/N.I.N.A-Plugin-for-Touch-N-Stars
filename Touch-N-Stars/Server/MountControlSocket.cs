@@ -1,6 +1,7 @@
 using EmbedIO.WebSockets;
 using NINA.Core.Enum;
 using NINA.Core.Utility;
+using NINA.Core.Utility.Notification;
 using NINA.Equipment.Equipment.MyTelescope;
 using NINA.INDI;
 using NINA.INDI.Devices;
@@ -146,7 +147,7 @@ public class MountControlSocket : WebSocketModule
                     // a pending dead-man stop has nothing left to do
                     _messageCount++;
                     _lastDirection = string.Empty;
-                    StopAll(mover);
+                    StopAll(mover.Move);
                 }
                 return new ApiResponse { Success = true, Response = "Stopped Move", StatusCode = 200, Type = "MountControl" };
             default:
@@ -197,20 +198,29 @@ public class MountControlSocket : WebSocketModule
 
                     // cleared first, so that a failed stop doesn't keep the next move from being sent
                     _lastDirection = string.Empty;
-                    StopAll(mover);
+                    StopAll(mover.Move);
                 }
             }
             catch (Exception ex)
             {
+                // no client waits for this stop, so the failure has no other way to the user
                 Logger.Error($"MountControlSocket dead-man stop failed: {ex}");
+                Notification.ShowError(ex.Message);
             }
         });
     }
 
-    private static void StopAll(Mover mover)
+    /// <summary>Stops both axes; a failure on the first does not keep the second from being stopped, and is thrown afterwards.</summary>
+    internal static void StopAll(Action<TelescopeAxes, int> move)
     {
-        mover.Move(TelescopeAxes.Primary, 0);
-        mover.Move(TelescopeAxes.Secondary, 0);
+        try
+        {
+            move(TelescopeAxes.Primary, 0);
+        }
+        finally
+        {
+            move(TelescopeAxes.Secondary, 0);
+        }
     }
 
     private static ApiResponse Error(string error)
