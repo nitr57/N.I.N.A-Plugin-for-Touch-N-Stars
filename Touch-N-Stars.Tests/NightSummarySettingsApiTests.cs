@@ -36,6 +36,7 @@ namespace TouchNStars.Tests
 {
     using NINA.Plugin.NightSummary.Data;
 
+    [Collection(NightSummaryApiCollection.Name)]
     public sealed class NightSummarySettingsApiTests : IDisposable
     {
         private static readonly FieldInfo AssemblyField =

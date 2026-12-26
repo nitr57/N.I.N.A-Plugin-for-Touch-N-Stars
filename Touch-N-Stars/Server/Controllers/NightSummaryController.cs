@@ -611,6 +611,17 @@ public class NightSummaryController : WebApiController
                 if (asm == null)
                     return (object)new ApiResponse { Success = false, Error = "Night Summary plugin not loaded" };
 
+                // From 3.3 on through the running plugin: a SessionService made here doesn't know which session is still
+                // being recorded and would give that one an estimated end
+                var resend = asm.GetType("NINA.Plugin.NightSummary.Integration.NightSummaryApi")?.GetMethod("Resend", new[] { typeof(string) });
+                if (resend != null)
+                {
+                    using var answer = JsonDocument.Parse((string)resend.Invoke(null, new object[] { sessionId }));
+                    if (answer.RootElement.GetProperty("Success").GetBoolean())
+                        return new { Success = true, Response = "Report resent" };
+                    return new ApiResponse { Success = false, Error = answer.RootElement.GetProperty("Error").GetString() };
+                }
+
                 var liveDbPath = Path.Combine(
                     Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
                     "NINA", "NightSummary", "nightsummary.sqlite");
