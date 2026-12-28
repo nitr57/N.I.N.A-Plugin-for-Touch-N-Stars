@@ -1,350 +1,194 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
-using System.Reflection;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
 using Newtonsoft.Json;
+using Newtonsoft.Json.Linq;
 using NINA.Core.Utility;
+using NINA.INDI.Catalogue;
 
 namespace TouchNStars.Server.Models;
 
+/// <summary>A driver as every version of the app knows it.</summary>
 public class INDIDriver
 {
     public string Name { get; set; }
     public string Label { get; set; }
+
+    /// <summary>The type of the list the driver was asked for.</summary>
     public string Type { get; set; }
 }
 
+/// <summary>A driver with what PINS found out about it. Only adds to <see cref="INDIDriver"/>, which older apps read.</summary>
+public class INDIDriverDetails : INDIDriver
+{
+    /// <summary>indiserver can start it. False only in lists asked for with <c>all=true</c>.</summary>
+    public bool Installed { get; set; }
+    public List<string> Models { get; set; } = new();
+    public List<string> Manufacturer { get; set; } = new();
+
+    /// <summary>Every device type the driver serves. Empty when that is not known yet: the app lists it under "other".</summary>
+    public List<string> Types { get; set; } = new();
+
+    /// <summary>A USB device is plugged in that this driver probably serves.</summary>
+    public bool Detected { get; set; }
+}
+
+/// <summary>
+/// The driver lists of /api/indi/{type}. The drivers come from PINS' catalogue of what is installed. ~/Documents/INDI/3rdparty.json
+/// can correct a label or name a type PINS does not know; no driver needs an entry there.
+/// </summary>
 public static class INDIDriverRegistry
 {
-    private static readonly string[] BuiltInDriverTypes =
-    [
-        "camera",
-        "dome",
-        "filterwheel",
-        "flatpanel",
-        "focuser",
-        "rotator",
-        "safetymonitor",
-        "switches",
-        "telescope",
-        "weather"
-    ];
+    private const string ExampleDriver = "indi_example";
 
-    // Base directory: ~/Documents/INDI/ (or My Documents\INDI\ on Windows)
-    private static readonly string DriverDirectory = Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), "INDI");
-    private static readonly string ThirdPartyFilePath = Path.Combine(DriverDirectory, "3rdparty.json");
-    private static readonly object PrepareLock = new();
-    private static bool prepared;
+    private static readonly string ThirdPartyFilePath = Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), "INDI", "3rdparty.json");
 
-    private static readonly Assembly _assembly = Assembly.GetExecutingAssembly();
-    // Embedded resource name format: TouchNStars.Server.Models.indi_drivers.<type>.json
-    private static string ResourceName(string driverType) =>
-        $"TouchNStars.Server.Models.indi_drivers.{driverType}.json";
-
-    public static void PrepareDriverFiles(bool force = false)
+    /// <param name="all">Also the drivers that can't be started and those whose types are not known yet.</param>
+    public static async Task<List<INDIDriverDetails>> GetDriversAsync(string driverType, bool all, CancellationToken token = default)
     {
-        lock (PrepareLock)
-        {
-            if (prepared && !force)
-            {
-                return;
-            }
+        var drivers = await IndiDriverCatalogue.Instance.GetDriversAsync(token).ConfigureAwait(false);
 
-            EnsureDriverDirectory();
-            Logger.Info($"Preparing INDI driver files in '{DriverDirectory}' (force={force})");
-
-            foreach (string builtInType in BuiltInDriverTypes)
-            {
-                try
-                {
-                    SyncBuiltInDriverFile(builtInType);
-                }
-                catch (Exception ex)
-                {
-                    Logger.Error($"Failed to prepare INDI file for type '{builtInType}': {ex.Message}");
-                }
-            }
-
-            EnsureThirdPartyFile();
-            prepared = true;
-        }
+        return Build(driverType, all, drivers, ReadCorrections(ThirdPartyFilePath), IndiDriverCatalogue.IsStartable);
     }
 
-    public static List<INDIDriver> GetDrivers(string driverType)
+    internal static List<INDIDriverDetails> Build(
+        string driverType,
+        bool all,
+        IReadOnlyList<IndiDriverEntry> catalogue,
+        IReadOnlyList<INDIDriver> corrections,
+        Func<string, bool> isStartable)
     {
-        if (string.IsNullOrWhiteSpace(driverType))
+        var correctionsByName = corrections
+            .Where(c => !string.IsNullOrWhiteSpace(c.Name) && c.Name != ExampleDriver)
+            .ToLookup(c => c.Name, StringComparer.Ordinal);
+        var result = new List<INDIDriverDetails>();
+
+        foreach (var entry in catalogue)
         {
-            Logger.Warning("INDI driver type was empty, returning empty list");
-            return new List<INDIDriver>();
+            var own = correctionsByName[entry.Name].ToList();
+            var types = entry.Types.ToList();
+
+            // The daemon writes entries with a guessed type, which look like the user's own. So their type only counts
+            // when INDI itself, by the driver file or the running driver, names none.
+            if (entry.ConfirmedTypes.Count == 0)
+            {
+                types = types.Union(TypesOf(own), StringComparer.Ordinal).ToList();
+            }
+
+            result.Add(new INDIDriverDetails
+            {
+                Name = entry.Name,
+                Label = LabelOf(own) ?? entry.Label,
+                Installed = entry.State == IndiDriverState.Startable,
+                Models = entry.Models.ToList(),
+                Manufacturer = entry.Manufacturers.ToList(),
+                Types = types,
+                Detected = entry.Detected
+            });
         }
 
-        PrepareDriverFiles();
+        // Entries the catalogue can't find by itself: a path, arguments or a driver of a chained server
+        var known = catalogue.Select(entry => entry.Name).ToHashSet(StringComparer.Ordinal);
 
-        var filePath = Path.Combine(DriverDirectory, $"{driverType}.json");
-        var drivers = ReadDriverListFromFile(filePath);
-        var thirdPartyDrivers = ReadThirdPartyDrivers(driverType);
-
-        if (thirdPartyDrivers.Count == 0)
+        foreach (var own in correctionsByName.Where(group => !known.Contains(group.Key)))
         {
-            return drivers;
+            result.Add(new INDIDriverDetails
+            {
+                Name = own.Key,
+                Label = own.Select(c => c.Label).FirstOrDefault(label => !string.IsNullOrWhiteSpace(label)) ?? own.Key,
+                Installed = isStartable(own.Key),
+                Types = TypesOf(own).ToList()
+            });
         }
 
-        var merged = new Dictionary<string, INDIDriver>(StringComparer.OrdinalIgnoreCase);
+        return result
+            .Where(driver => all || (driver.Installed && driver.Types.Contains(driverType)))
+            .Select(driver =>
+            {
+                driver.Type = driver.Types.Contains(driverType) ? driverType : driver.Types.FirstOrDefault();
+                return driver;
+            })
+            .ToList();
+    }
 
-        foreach (var driver in drivers)
+    /// <summary>
+    /// Reads 3rdparty.json: { "focuser": [{ "Name", "Label", "Type" }], ... } or a flat list of such entries. The section
+    /// decides over the entry's own type. A missing or broken file means no corrections.
+    /// </summary>
+    internal static List<INDIDriver> ReadCorrections(string file)
+    {
+        var corrections = new List<INDIDriver>();
+
+        try
         {
-            if (driver == null)
+            if (!File.Exists(file))
+            {
+                return corrections;
+            }
+
+            string json = File.ReadAllText(file);
+
+            if (string.IsNullOrWhiteSpace(json))
+            {
+                return corrections;
+            }
+
+            switch (JToken.Parse(json))
+            {
+                case JObject sections:
+                    foreach (var section in sections.Properties())
+                    {
+                        AddEntries(section.Value as JArray, section.Name, corrections);
+                    }
+                    break;
+                case JArray entries:
+                    AddEntries(entries, null, corrections);
+                    break;
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
+        {
+            Logger.Error($"Failed to read the INDI driver corrections '{file}': {ex.Message}");
+        }
+
+        return corrections;
+    }
+
+    private static void AddEntries(JArray entries, string section, List<INDIDriver> corrections)
+    {
+        foreach (var entry in entries?.OfType<JObject>() ?? Enumerable.Empty<JObject>())
+        {
+            // Newer daemons mark what they found out by themselves; the catalogue knows that better
+            if (entry.GetValue("Auto", StringComparison.OrdinalIgnoreCase) is JValue { Type: JTokenType.Boolean, Value: true })
             {
                 continue;
             }
 
-            string key = string.IsNullOrWhiteSpace(driver.Name)
-                ? $"__label__:{driver.Label ?? string.Empty}"
-                : driver.Name;
-            merged[key] = NormalizeDriver(driver, driverType);
-        }
-
-        foreach (var driver in thirdPartyDrivers)
-        {
-            if (driver == null)
+            corrections.Add(new INDIDriver
             {
-                continue;
-            }
-
-            string key = string.IsNullOrWhiteSpace(driver.Name)
-                ? $"__label__:{driver.Label ?? string.Empty}"
-                : driver.Name;
-            // 3rdparty entries intentionally override defaults when names collide.
-            merged[key] = NormalizeDriver(driver, driverType);
-        }
-
-        return new List<INDIDriver>(merged.Values);
-    }
-
-    private static void EnsureDriverDirectory()
-    {
-        try
-        {
-            Directory.CreateDirectory(DriverDirectory);
-        }
-        catch (Exception ex)
-        {
-            Logger.Error($"Failed to create INDI driver directory '{DriverDirectory}': {ex.Message}");
+                Name = Text(entry, "Name"),
+                Label = Text(entry, "Label"),
+                Type = section ?? Text(entry, "Type")
+            });
         }
     }
 
-    // Overwrite the local default file with the embedded one so plugin updates always win.
-    private static void SyncBuiltInDriverFile(string driverType)
-    {
-        if (Array.IndexOf(BuiltInDriverTypes, driverType) < 0)
-        {
-            Logger.Warning($"Unknown INDI driver type '{driverType}', no embedded sync performed");
-            return;
-        }
+    private static string Text(JObject entry, string name) =>
+        entry.GetValue(name, StringComparison.OrdinalIgnoreCase) is JValue { Type: JTokenType.String } value ? ((string)value).Trim() : null;
 
-        var dest = Path.Combine(DriverDirectory, $"{driverType}.json");
-        var resourceName = ResourceName(driverType);
-        using var stream = _assembly.GetManifestResourceStream(resourceName);
-        if (stream == null)
-        {
-            Logger.Warning($"No embedded default found for INDI driver type '{driverType}' (resource '{resourceName}')");
-            return;
-        }
+    private static IEnumerable<string> TypesOf(IEnumerable<INDIDriver> corrections) => corrections
+        .Select(c => c.Type?.ToLowerInvariant())
+        .Where(type => IndiDeviceTypes.All.Contains(type))
+        .Distinct(StringComparer.Ordinal);
 
-        try
-        {
-            using var ms = new MemoryStream();
-            stream.CopyTo(ms);
-            byte[] embeddedBytes = ms.ToArray();
-
-            bool shouldWrite = true;
-            if (File.Exists(dest))
-            {
-                byte[] existingBytes = File.ReadAllBytes(dest);
-                shouldWrite = !AreEqual(existingBytes, embeddedBytes);
-            }
-
-            if (!shouldWrite)
-            {
-                return;
-            }
-
-            using var fs = File.Create(dest);
-            fs.Write(embeddedBytes, 0, embeddedBytes.Length);
-        }
-        catch (Exception ex)
-        {
-            Logger.Error($"Failed to sync INDI driver file '{dest}': {ex.Message}");
-        }
-    }
-
-    // Seed 3rdparty.json exactly once; do not overwrite user edits.
-    private static void EnsureThirdPartyFile()
-    {
-        if (File.Exists(ThirdPartyFilePath))
-        {
-            return;
-        }
-
-        var resourceName = ResourceName("3rdparty");
-        using var stream = _assembly.GetManifestResourceStream(resourceName);
-        try
-        {
-            using var fs = File.Create(ThirdPartyFilePath);
-
-            if (stream == null)
-            {
-                Logger.Warning($"No embedded default found for INDI third-party file (resource '{resourceName}'). Writing inline default template.");
-                WriteDefaultThirdPartyTemplate(fs);
-                return;
-            }
-
-            stream.CopyTo(fs);
-        }
-        catch (Exception ex)
-        {
-            Logger.Error($"Failed to seed INDI third-party file '{ThirdPartyFilePath}': {ex.Message}");
-        }
-    }
-
-    private static void WriteDefaultThirdPartyTemplate(Stream targetStream)
-    {
-        var template = new Dictionary<string, List<INDIDriver>>(StringComparer.OrdinalIgnoreCase);
-        foreach (string type in BuiltInDriverTypes)
-        {
-            template[type] = new List<INDIDriver>();
-        }
-
-        using var writer = new StreamWriter(targetStream);
-        string json = JsonConvert.SerializeObject(template, Formatting.Indented);
-        writer.Write(json);
-    }
-
-    private static List<INDIDriver> ReadDriverListFromFile(string filePath)
-    {
-        if (!File.Exists(filePath))
-        {
-            Logger.Warning($"INDI driver file not found at '{filePath}', returning empty list");
-            return new List<INDIDriver>();
-        }
-
-        try
-        {
-            string json = File.ReadAllText(filePath);
-            var drivers = JsonConvert.DeserializeObject<List<INDIDriver>>(json);
-            if (drivers == null)
-            {
-                Logger.Warning($"INDI driver file '{filePath}' deserialised to null (expected a JSON array)");
-                return new List<INDIDriver>();
-            }
-            return drivers;
-        }
-        catch (IOException ex)
-        {
-            Logger.Error($"Failed to read INDI driver file '{filePath}': {ex.Message}");
-            return new List<INDIDriver>();
-        }
-        catch (JsonException ex)
-        {
-            Logger.Error($"Failed to parse INDI driver file '{filePath}': {ex.Message}");
-            return new List<INDIDriver>();
-        }
-    }
-
-    private static List<INDIDriver> ReadThirdPartyDrivers(string driverType)
-    {
-        if (!File.Exists(ThirdPartyFilePath))
-        {
-            return new List<INDIDriver>();
-        }
-
-        string json;
-        try
-        {
-            json = File.ReadAllText(ThirdPartyFilePath);
-        }
-        catch (IOException ex)
-        {
-            Logger.Error($"Failed to read INDI third-party file '{ThirdPartyFilePath}': {ex.Message}");
-            return new List<INDIDriver>();
-        }
-
-        if (string.IsNullOrWhiteSpace(json))
-        {
-            return new List<INDIDriver>();
-        }
-
-        try
-        {
-            // Preferred format: { "focuser": [{...}], "telescope": [{...}] }
-            var map = JsonConvert.DeserializeObject<Dictionary<string, List<INDIDriver>>>(json);
-            if (map != null)
-            {
-                if (!map.TryGetValue(driverType, out var typedDrivers) || typedDrivers == null)
-                {
-                    return new List<INDIDriver>();
-                }
-
-                return typedDrivers;
-            }
-        }
-        catch (JsonException)
-        {
-            // Fall back to flat-array format below.
-        }
-
-        try
-        {
-            // Backward-compatible format: [ { "Name": "...", "Label": "...", "Type": "focuser" } ]
-            var allDrivers = JsonConvert.DeserializeObject<List<INDIDriver>>(json);
-            if (allDrivers == null)
-            {
-                return new List<INDIDriver>();
-            }
-
-            return allDrivers.FindAll(d =>
-                d != null &&
-                !string.IsNullOrWhiteSpace(d.Type) &&
-                d.Type.Equals(driverType, StringComparison.OrdinalIgnoreCase));
-        }
-        catch (JsonException ex)
-        {
-            Logger.Error($"Failed to parse INDI third-party file '{ThirdPartyFilePath}': {ex.Message}");
-            return new List<INDIDriver>();
-        }
-    }
-
-    private static INDIDriver NormalizeDriver(INDIDriver driver, string fallbackType)
-    {
-        return new INDIDriver
-        {
-            Name = driver.Name,
-            Label = driver.Label,
-            Type = string.IsNullOrWhiteSpace(driver.Type) ? fallbackType : driver.Type
-        };
-    }
-
-    private static bool AreEqual(byte[] left, byte[] right)
-    {
-        if (ReferenceEquals(left, right))
-        {
-            return true;
-        }
-
-        if (left == null || right == null || left.Length != right.Length)
-        {
-            return false;
-        }
-
-        for (int i = 0; i < left.Length; i++)
-        {
-            if (left[i] != right[i])
-            {
-                return false;
-            }
-        }
-
-        return true;
-    }
+    // Installs through the app left the package or program name as label ("indi-svbony"), which says less than the catalogue
+    private static string LabelOf(IEnumerable<INDIDriver> corrections) => corrections
+        .Select(c => c.Label)
+        .FirstOrDefault(label => !string.IsNullOrWhiteSpace(label)
+            && !label.StartsWith("indi-", StringComparison.OrdinalIgnoreCase)
+            && !label.StartsWith("indi_", StringComparison.OrdinalIgnoreCase));
 }

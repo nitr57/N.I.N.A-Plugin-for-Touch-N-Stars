@@ -6,6 +6,7 @@ using NINA.Core.Utility;
 using NINA.Equipment.Equipment.MyTelescope;
 using NINA.Equipment.Interfaces;
 using NINA.INDI;
+using NINA.INDI.Catalogue;
 using NINA.INDI.Devices;
 using NINA.INDI.Model;
 using System;
@@ -366,94 +367,167 @@ public class INDIController : WebApiController
         return new ApiResponse { Success = false, Error = error, StatusCode = statusCode, Type = "Error" };
     }
 
+    // The driver lists below hold the drivers that can be started. With ?all=true they also hold those that can't
+    // (Installed = false) and those whose device types are not known yet (Types empty).
+
     /// <summary>
     /// GET /api/indi/camera - Get available INDI camera drivers
     /// </summary>
     [Route(HttpVerbs.Get, "/indi/camera")]
-    public ApiResponse GetCameraDrivers()
+    public Task<ApiResponse> GetCameraDrivers([QueryField] bool all)
     {
-        return GetDriversByType("camera");
+        return GetDriversByType("camera", all);
     }
 
     /// <summary>
     /// GET /api/indi/focuser - Get available INDI focuser drivers
     /// </summary>
     [Route(HttpVerbs.Get, "/indi/focuser")]
-    public ApiResponse GetFocuserDrivers()
+    public Task<ApiResponse> GetFocuserDrivers([QueryField] bool all)
     {
-        return GetDriversByType("focuser");
+        return GetDriversByType("focuser", all);
     }
 
     /// <summary>
     /// GET /api/indi/filterwheel - Get available INDI filterwheel drivers
     /// </summary>
     [Route(HttpVerbs.Get, "/indi/filterwheel")]
-    public ApiResponse GetFilterwheelDrivers()
+    public Task<ApiResponse> GetFilterwheelDrivers([QueryField] bool all)
     {
-        return GetDriversByType("filterwheel");
+        return GetDriversByType("filterwheel", all);
     }
 
     /// <summary>
     /// GET /api/indi/rotator - Get available INDI rotator drivers
     /// </summary>
     [Route(HttpVerbs.Get, "/indi/rotator")]
-    public ApiResponse GetRotatorDrivers()
+    public Task<ApiResponse> GetRotatorDrivers([QueryField] bool all)
     {
-        return GetDriversByType("rotator");
+        return GetDriversByType("rotator", all);
     }
 
     /// <summary>
     /// GET /api/indi/telescope - Get available INDI telescope mount drivers
     /// </summary>
     [Route(HttpVerbs.Get, "/indi/telescope")]
-    public ApiResponse GetTelescopeDrivers()
+    public Task<ApiResponse> GetTelescopeDrivers([QueryField] bool all)
     {
-        return GetDriversByType("telescope");
+        return GetDriversByType("telescope", all);
     }
 
     /// <summary>
     /// GET /api/indi/weather - Get available INDI weather device drivers
     /// </summary>
     [Route(HttpVerbs.Get, "/indi/weather")]
-    public ApiResponse GetWeatherDrivers()
+    public Task<ApiResponse> GetWeatherDrivers([QueryField] bool all)
     {
-        return GetDriversByType("weather");
+        return GetDriversByType("weather", all);
     }
 
     /// <summary>
     /// GET /api/indi/switches - Get available INDI switch/power device drivers
     /// </summary>
     [Route(HttpVerbs.Get, "/indi/switches")]
-    public ApiResponse GetSwitchDrivers()
+    public Task<ApiResponse> GetSwitchDrivers([QueryField] bool all)
     {
-        return GetDriversByType("switches");
+        return GetDriversByType("switches", all);
     }
 
     /// <summary>
     /// GET /api/indi/flatpanel - Get available INDI flat panel drivers
     /// </summary>
     [Route(HttpVerbs.Get, "/indi/flatpanel")]
-    public ApiResponse GetFlatpanelDrivers()
+    public Task<ApiResponse> GetFlatpanelDrivers([QueryField] bool all)
     {
-        return GetDriversByType("flatpanel");
+        return GetDriversByType("flatpanel", all);
     }
 
     /// <summary>
     /// GET /api/indi/safetymonitor - Get available INDI safety monitor drivers
     /// </summary>
     [Route(HttpVerbs.Get, "/indi/safetymonitor")]
-    public ApiResponse GetSafetymonitorDrivers()
+    public Task<ApiResponse> GetSafetymonitorDrivers([QueryField] bool all)
     {
-        return GetDriversByType("safetymonitor");
+        return GetDriversByType("safetymonitor", all);
     }
 
     /// <summary>
     /// GET /api/indi/dome - Get available INDI dome drivers
     /// </summary>
     [Route(HttpVerbs.Get, "/indi/dome")]
-    public ApiResponse GetDomeDrivers()
+    public Task<ApiResponse> GetDomeDrivers([QueryField] bool all)
     {
-        return GetDriversByType("dome");
+        return GetDriversByType("dome", all);
+    }
+
+    /// <summary>
+    /// GET /api/indi/setup - Check the INDI installation: is indiserver installed and running, does another program's server
+    /// block the port, which drivers can't be started or found no device, and the server's last log lines
+    /// </summary>
+    [Route(HttpVerbs.Get, "/indi/setup")]
+    public async Task<ApiResponse> GetSetup()
+    {
+        try
+        {
+            var setup = await IndiSetup.CheckAsync(HttpContext.CancellationToken);
+
+            HttpContext.Response.StatusCode = 200;
+            return new ApiResponse
+            {
+                Success = true,
+                Response = new
+                {
+                    setup.ServerInstalled,
+                    ServerState = setup.ServerState.ToString(),
+                    setup.ForeignServer,
+                    setup.InstallCommand,
+                    setup.InstallsPinsBuild,
+                    setup.StartableDrivers,
+                    setup.DriversNotOnPath,
+                    setup.DriversWithoutDevice,
+                    setup.ServerLog
+                },
+                StatusCode = 200,
+                Type = "INDISetup"
+            };
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            Logger.Error($"Error checking the INDI setup: {ex}");
+            return ErrorResponse("An unexpected error occurred while checking the INDI setup");
+        }
+    }
+
+    /// <summary>
+    /// POST /api/indi/drivers/rescan - Search for installed drivers again, e.g. after a package was installed. Also starts
+    /// indiserver when it could not be started before
+    /// </summary>
+    [Route(HttpVerbs.Post, "/indi/drivers/rescan")]
+    public async Task<ApiResponse> RescanDrivers()
+    {
+        try
+        {
+            var drivers = await IndiDriverCatalogue.Instance.RescanAsync(HttpContext.CancellationToken);
+            bool serverReady = await INDIClient.Instance.RetryServerStartAsync(HttpContext.CancellationToken);
+
+            HttpContext.Response.StatusCode = 200;
+            return new ApiResponse
+            {
+                Success = true,
+                Response = new
+                {
+                    StartableDrivers = drivers.Count(driver => driver.State == IndiDriverState.Startable),
+                    ServerReady = serverReady
+                },
+                StatusCode = 200,
+                Type = "INDIRescan"
+            };
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            Logger.Error($"Error searching for INDI drivers: {ex}");
+            return ErrorResponse("An unexpected error occurred while searching for INDI drivers");
+        }
     }
 
     /// <summary>
@@ -618,11 +692,11 @@ public class INDIController : WebApiController
     /// <summary>
     /// Helper method to get drivers by type
     /// </summary>
-    private ApiResponse GetDriversByType(string driverType)
+    private async Task<ApiResponse> GetDriversByType(string driverType, bool all)
     {
         try
         {
-            var drivers = INDIDriverRegistry.GetDrivers(driverType);
+            var drivers = await INDIDriverRegistry.GetDriversAsync(driverType, all, HttpContext.CancellationToken);
 
             HttpContext.Response.StatusCode = 200;
             return new ApiResponse
