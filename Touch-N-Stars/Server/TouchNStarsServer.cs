@@ -84,6 +84,7 @@ namespace TouchNStars.Server {
                 .WithController<NightSummaryController>()
                 .WithController<GroundStationController>()
                 .WithController<ConeErrorController>()  // Cone error measurement wizard
+                .WithController<McpController>()         // Settings of PINS' MCP server for AI clients
                 .WithController<SecureObservatoryController>()); // End of night shutdown and preflight checks
             WebServer = WebServer.WithModule(new MountControlSocket("/ws/mount-control")); // Manual (press-hold) mount slewing, INDI-direct
             WebServer = WebServer.WithModule(new InternalGuiderSocket("/ws/internal-guider")); // Live feed of the pins internal guider
