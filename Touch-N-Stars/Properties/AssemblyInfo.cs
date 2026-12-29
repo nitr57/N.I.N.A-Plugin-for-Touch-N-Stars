@@ -24,7 +24,7 @@ using System.Runtime.CompilerServices;
 [assembly: AssemblyCopyright("Copyright © 2025 Johannes Maier, Christian Palm, Christian Wöhrle")]
 
 // The minimum Version of N.I.N.A. that this plugin is compatible with
-[assembly: AssemblyMetadata("MinimumApplicationVersion", "3.1.2.9001")]
+[assembly: AssemblyMetadata("MinimumApplicationVersion", "3.3.0.1074")]
 
 // The license your plugin code is using
 [assembly: AssemblyMetadata("License", "GPL-3.0")]

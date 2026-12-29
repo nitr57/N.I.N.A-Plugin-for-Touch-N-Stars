@@ -36,6 +36,13 @@ public class INDIDriverDetails : INDIDriver
     public bool Detected { get; set; }
 }
 
+/// <summary>An entry of 3rdparty.json.</summary>
+internal sealed class INDIDriverCorrection : INDIDriver
+{
+    /// <summary>The daemon found it out by itself from the installed package; it is not the user's own.</summary>
+    public bool Auto { get; set; }
+}
+
 /// <summary>
 /// The driver lists of /api/indi/{type}. The drivers come from PINS' catalogue of what is installed. ~/Documents/INDI/3rdparty.json
 /// can correct a label or name a type PINS does not know; no driver needs an entry there.
@@ -59,7 +66,7 @@ public static class INDIDriverRegistry
         string driverType,
         bool all,
         IReadOnlyList<IndiDriverEntry> catalogue,
-        IReadOnlyList<INDIDriver> corrections,
+        IReadOnlyList<INDIDriverCorrection> corrections,
         Func<string, bool> isStartable)
     {
         var correctionsByName = corrections
@@ -69,14 +76,21 @@ public static class INDIDriverRegistry
 
         foreach (var entry in catalogue)
         {
-            var own = correctionsByName[entry.Name].ToList();
+            var own = correctionsByName[entry.Name].Where(c => !c.Auto).ToList();
             var types = entry.Types.ToList();
 
-            // The daemon writes entries with a guessed type, which look like the user's own. So their type only counts
-            // when INDI itself, by the driver file or the running driver, names none.
-            if (entry.ConfirmedTypes.Count == 0)
+            // Older daemons write entries with a guessed type, which look like the user's own. So their type only counts
+            // when INDI itself, by the driver file or the running driver, names none. Not so a safety monitor: INDI can't
+            // tell it from a weather station, and no daemon ever guessed one.
+            types = types
+                .Union(TypesOf(own).Where(type => entry.ConfirmedTypes.Count == 0 || type == IndiDeviceTypes.SafetyMonitor), StringComparer.Ordinal)
+                .ToList();
+
+            if (types.Count == 0)
             {
-                types = types.Union(TypesOf(own), StringComparer.Ordinal).ToList();
+                // The daemon knows which program a package's driver file means when the names differ
+                own = correctionsByName[entry.Name].ToList();
+                types = TypesOf(own).ToList();
             }
 
             result.Add(new INDIDriverDetails
@@ -94,7 +108,7 @@ public static class INDIDriverRegistry
         // Entries the catalogue can't find by itself: a path, arguments or a driver of a chained server
         var known = catalogue.Select(entry => entry.Name).ToHashSet(StringComparer.Ordinal);
 
-        foreach (var own in correctionsByName.Where(group => !known.Contains(group.Key)))
+        foreach (var own in correctionsByName.Where(group => !known.Contains(group.Key) && group.Any(c => !c.Auto)))
         {
             result.Add(new INDIDriverDetails
             {
@@ -119,9 +133,9 @@ public static class INDIDriverRegistry
     /// Reads 3rdparty.json: { "focuser": [{ "Name", "Label", "Type" }], ... } or a flat list of such entries. The section
     /// decides over the entry's own type. A missing or broken file means no corrections.
     /// </summary>
-    internal static List<INDIDriver> ReadCorrections(string file)
+    internal static List<INDIDriverCorrection> ReadCorrections(string file)
     {
-        var corrections = new List<INDIDriver>();
+        var corrections = new List<INDIDriverCorrection>();
 
         try
         {
@@ -158,18 +172,13 @@ public static class INDIDriverRegistry
         return corrections;
     }
 
-    private static void AddEntries(JArray entries, string section, List<INDIDriver> corrections)
+    private static void AddEntries(JArray entries, string section, List<INDIDriverCorrection> corrections)
     {
         foreach (var entry in entries?.OfType<JObject>() ?? Enumerable.Empty<JObject>())
         {
-            // Newer daemons mark what they found out by themselves; the catalogue knows that better
-            if (entry.GetValue("Auto", StringComparison.OrdinalIgnoreCase) is JValue { Type: JTokenType.Boolean, Value: true })
+            corrections.Add(new INDIDriverCorrection
             {
-                continue;
-            }
-
-            corrections.Add(new INDIDriver
-            {
+                Auto = entry.GetValue("Auto", StringComparison.OrdinalIgnoreCase) is JValue { Type: JTokenType.Boolean, Value: true },
                 Name = Text(entry, "Name"),
                 Label = Text(entry, "Label"),
                 Type = section ?? Text(entry, "Type")

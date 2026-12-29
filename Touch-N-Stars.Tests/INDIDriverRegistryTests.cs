@@ -86,9 +86,43 @@ public class INDIDriverRegistryTests : IDisposable
     public void EntryTheDaemonMadeUp_IsNoCorrection()
     {
         const string corrections = """{ "switches": [{ "Name": "indi_new", "Label": "NEW", "Type": "switches", "Auto": true }] }""";
+        IndiDriverEntry[] entries = [Entry("indi_new", types: ["focuser"])];
 
-        Assert.Empty(List("switches", false, [Entry("indi_new")], corrections));
-        Assert.Equal("indi_new label", Assert.Single(List("focuser", true, [Entry("indi_new")], corrections)).Label);
+        Assert.Empty(List("switches", false, entries, corrections));
+        Assert.Equal("indi_new label", Assert.Single(List("focuser", false, entries, corrections)).Label);
+        Assert.Empty(List("switches", true, [], corrections));
+    }
+
+    /// <summary>A package whose driver file names indi_myfocuserpro2, but which installs indi_myfocuserpro2_focus.</summary>
+    [Fact]
+    public void EntryTheDaemonMadeUp_NamesTheTypeNobodyElseKnows()
+    {
+        const string corrections = """{ "focuser": [{ "Name": "indi_myfocuserpro2_focus", "Label": "Gemini EAF", "Type": "focuser", "Auto": true }] }""";
+        IndiDriverEntry[] entries =
+        [
+            Entry("indi_myfocuserpro2", IndiDriverState.NotInstalled, types: ["focuser"], confirmed: ["focuser"]),
+            Entry("indi_myfocuserpro2_focus")
+        ];
+
+        var driver = Assert.Single(List("focuser", false, entries, corrections));
+
+        Assert.Equal(("indi_myfocuserpro2_focus", "Gemini EAF"), (driver.Name, driver.Label));
+        Assert.Equal(["focuser"], driver.Types);
+    }
+
+    /// <summary>INDI has no interface for safety monitors: after its first run the driver is confirmed as a weather station.</summary>
+    [Fact]
+    public void SafetyMonitorOfTheUser_StaysOne_AfterTheDriverReportedWeather()
+    {
+        const string corrections = """{ "safetymonitor": [{ "Name": "indi_cloudwatch", "Type": "safetymonitor" }] }""";
+        IndiDriverEntry[] before = [Entry("indi_cloudwatch")];
+        IndiDriverEntry[] after = [Entry("indi_cloudwatch", types: ["weather"], confirmed: ["weather"])];
+
+        Assert.Single(List("safetymonitor", false, before, corrections));
+        Assert.Single(List("safetymonitor", false, after, corrections));
+        Assert.Equal(["weather", "safetymonitor"], Assert.Single(List("weather", false, after, corrections)).Types);
+        Assert.Empty(List("safetymonitor", false, after));
+        Assert.Empty(List("safetymonitor", false, after, """{ "safetymonitor": [{ "Name": "indi_cloudwatch", "Auto": true }] }"""));
     }
 
     [Fact]
