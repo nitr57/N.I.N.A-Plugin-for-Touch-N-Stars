@@ -41,6 +41,9 @@ internal sealed class INDIDriverCorrection : INDIDriver
 {
     /// <summary>The daemon found it out by itself from the installed package; it is not the user's own.</summary>
     public bool Auto { get; set; }
+
+    /// <summary>The user chose the type in the app's editor. Daemons before this mark never write it.</summary>
+    public bool TypeByUser { get; set; }
 }
 
 /// <summary>
@@ -79,10 +82,11 @@ public static class INDIDriverRegistry
             var own = correctionsByName[entry.Name].Where(c => !c.Auto).ToList();
             var types = entry.Types.ToList();
 
-            // Older daemons write entries with a guessed type, which look like the user's own. So their type only counts
-            // when INDI itself, by the driver file or the running driver, names none. Not so a safety monitor: INDI can't
-            // tell it from a weather station, and no daemon ever guessed one.
+            // A type the user chose always adds up. Older daemons write entries with a guessed type, which look like the
+            // user's own. So a type without the mark only counts when INDI itself, by the driver file or the running driver,
+            // names none. Not so a safety monitor: INDI can't tell it from a weather station, and no daemon ever guessed one.
             types = types
+                .Union(TypesOf(own.Where(c => c.TypeByUser)), StringComparer.Ordinal)
                 .Union(TypesOf(own).Where(type => entry.ConfirmedTypes.Count == 0 || type == IndiDeviceTypes.SafetyMonitor), StringComparer.Ordinal)
                 .ToList();
 
@@ -178,13 +182,17 @@ public static class INDIDriverRegistry
         {
             corrections.Add(new INDIDriverCorrection
             {
-                Auto = entry.GetValue("Auto", StringComparison.OrdinalIgnoreCase) is JValue { Type: JTokenType.Boolean, Value: true },
+                Auto = IsSet(entry, "Auto"),
+                TypeByUser = IsSet(entry, "TypeByUser"),
                 Name = Text(entry, "Name"),
                 Label = Text(entry, "Label"),
                 Type = section ?? Text(entry, "Type")
             });
         }
     }
+
+    private static bool IsSet(JObject entry, string name) =>
+        entry.GetValue(name, StringComparison.OrdinalIgnoreCase) is JValue { Type: JTokenType.Boolean, Value: true };
 
     private static string Text(JObject entry, string name) =>
         entry.GetValue(name, StringComparison.OrdinalIgnoreCase) is JValue { Type: JTokenType.String } value ? ((string)value).Trim() : null;

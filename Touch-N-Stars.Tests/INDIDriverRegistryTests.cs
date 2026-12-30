@@ -72,6 +72,18 @@ public class INDIDriverRegistryTests : IDisposable
         Assert.Equal("Roof", Assert.Single(List("dome", false, entries, corrections)).Label);
     }
 
+    /// <summary>A mount that is a focuser too, which INDI's driver file does not say.</summary>
+    [Fact]
+    public void TypeTheUserChose_IsAdded_AlsoWhenIndiNamesAnother()
+    {
+        const string corrections = """{ "focuser": [{ "Name": "indi_mount", "Type": "focuser", "TypeByUser": true }] }""";
+        IndiDriverEntry[] entries = [Entry("indi_mount", types: ["telescope"], confirmed: ["telescope"])];
+
+        Assert.Equal(["telescope", "focuser"], Assert.Single(List("focuser", false, entries, corrections)).Types);
+        Assert.Single(List("telescope", false, entries, corrections));
+        Assert.Empty(List("focuser", false, entries, corrections.Replace("true", "false")));
+    }
+
     [Fact]
     public void PackageNameAsLabel_DoesNotReplaceTheModelName()
     {
