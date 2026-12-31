@@ -47,9 +47,6 @@
       <LastGenOutput>Settings.Designer.cs</LastGenOutput>
     </None>
   </ItemGroup>
-  <ItemGroup>
-    <EmbeddedResource Include="Server\Models\indi_drivers\*.json" />
-  </ItemGroup>
   <PropertyGroup />
   <Target Name="PostBuild" AfterTargets="PostBuildEvent" Condition="'$(UsePinsSource)' != 'true' and '$(SkipPluginDeployment)' != 'true'">
     <PropertyGroup>
