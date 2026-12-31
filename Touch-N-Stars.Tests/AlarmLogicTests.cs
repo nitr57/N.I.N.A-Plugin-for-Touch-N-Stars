@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Text.Json;
+using TouchNStars.Server.Services;
 using TouchNStars.Server.Services.Alarm;
 using Xunit;
 
@@ -522,6 +523,80 @@ public class AlarmEngineTests
         var h = engine.History(20);
         Assert.Equal(20, h.Count);
         Assert.Equal("k29", h[0].Key);
+    }
+}
+
+public class PowerBoxOverCurrentTests
+{
+    private readonly FakeAlarmClock clock = new();
+    private readonly AlarmSettings settings = AlarmSettings.Defaults();
+
+    private static PowerBoxPortState Port(bool enabled, bool readOnly = false) =>
+        new("12v|3", "12 V port 3 (Focuser)", enabled, Overcurrent: true, readOnly);
+
+    private static AlarmCandidate Cand(PowerBoxPortState port)
+    {
+        var (key, message) = PowerBoxOverCurrent.Describe(port);
+        return new(AlarmCategory.PowerBox, key, message, AlarmOrigin.Poll, AlwaysArmed: true);
+    }
+
+    [Fact]
+    public void SwitchedOffOnlyWhenThePortIsOff()
+    {
+        Assert.Equal(("powerbox|oc|12v|3", "PowerBox 12 V port 3 (Focuser): over current, switched off"),
+            PowerBoxOverCurrent.Describe(Port(enabled: false)));
+        Assert.Equal(("powerbox|oc|12v|3|on", "PowerBox 12 V port 3 (Focuser): over current, still on: switch-off failed or not reported yet"),
+            PowerBoxOverCurrent.Describe(Port(enabled: true)));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void APortWithoutASwitchIsNeverReportedAsSwitchedOff(bool enabled)
+    {
+        Assert.Equal(("powerbox|oc|12v|3", "PowerBox 12 V port 3 (Focuser): over current, this port cannot be switched off"),
+            PowerBoxOverCurrent.Describe(Port(enabled, readOnly: true)));
+    }
+
+    [Fact]
+    public void StillOnAlarmsAlthoughSwitchedOffIsThrottled()
+    {
+        var engine = new AlarmEngine(clock, () => settings, clock.MonotonicMs);
+        clock.Advance(settings.GraceMinutes * 60 + 1);
+        engine.Submit(Cand(Port(enabled: false)), armed: false);
+        Assert.Single(engine.ReleaseDue());
+        clock.Advance(60);
+        engine.Submit(Cand(Port(enabled: false)), armed: false);
+        Assert.Empty(engine.ReleaseDue());
+
+        engine.Submit(Cand(Port(enabled: true)), armed: false);
+        Assert.Single(engine.ReleaseDue());
+        Assert.Contains("still on", engine.History(1)[0].Message);
+    }
+
+    [Fact]
+    public void AQuickSwitchOffAfterStillOnIsRecordedWithoutASecondBurst()
+    {
+        var engine = new AlarmEngine(clock, () => settings, clock.MonotonicMs);
+        clock.Advance(settings.GraceMinutes * 60 + 1);
+        engine.Submit(Cand(Port(enabled: true)), armed: false);
+        Assert.Single(engine.ReleaseDue());
+        clock.Advance(5);
+        engine.Submit(Cand(Port(enabled: false)), armed: false);
+        Assert.Empty(engine.ReleaseDue());
+        Assert.Equal(AlarmOutcome.Coalesced, engine.History(1)[0].Outcome);
+        Assert.Contains("switched off", engine.History(1)[0].Message);
+    }
+
+    [Fact]
+    public void AnExclusionOfThePortCoversStillOn()
+    {
+        settings.Exclusions.Add("powerbox|oc|12v|3");
+        var engine = new AlarmEngine(clock, () => settings, clock.MonotonicMs);
+        clock.Advance(settings.GraceMinutes * 60 + 1);
+        engine.Submit(Cand(Port(enabled: true)), armed: false);
+        Assert.Empty(engine.ReleaseDue());
+        Assert.Equal(AlarmOutcome.Excluded, engine.History(1)[0].Outcome);
     }
 }
 

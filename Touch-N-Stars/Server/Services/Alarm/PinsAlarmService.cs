@@ -610,7 +610,8 @@ public sealed class PinsAlarmService {
             var ports = PinsPowerBoxAccess.ReadPorts();
             SetSource("powerBox", ports.Count > 0);
             foreach (var port in ports.Where(p => p.Overcurrent)) {
-                Submit(AlarmCategory.PowerBox, $"powerbox|oc|{port.PortKey}", $"PowerBox {port.Label}: over current, switched off", AlarmOrigin.Poll, alwaysArmed: true);
+                var (key, message) = PowerBoxOverCurrent.Describe(port);
+                Submit(AlarmCategory.PowerBox, key, message, AlarmOrigin.Poll, alwaysArmed: true);
             }
 
             // A port that powers devices (12 V, USB, adjustable; not the heaters, which switch themselves off at
