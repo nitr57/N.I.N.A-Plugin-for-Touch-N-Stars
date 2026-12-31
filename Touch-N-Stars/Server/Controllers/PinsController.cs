@@ -255,6 +255,45 @@ public class PinsController : WebApiController
         return false;
     }
 
+    /// <summary>
+    /// Compares a device property with the value it was just set to. The setters of the PINS plugin send the value to the
+    /// device and return without an error when it refuses, but then read the real value back; without this check TNS
+    /// answered "success" with the old value. Returns the answer for a refused change, null when the value was taken.
+    /// </summary>
+    private ApiResponse NotApplied(object target, string propertyName, object requested)
+    {
+        if (TryReadProperty(target, propertyName, out var actual) && SameValue(requested, actual)) return null;
+
+        string message = $"The device did not take the change: {propertyName} is {Text(actual)} instead of {Text(requested)}";
+        Logger.Warning($"PinsController: {message}");
+        HttpContext.Response.StatusCode = 409;
+        return new ApiResponse
+        {
+            Success = false,
+            Error = message,
+            StatusCode = 409,
+            Type = "Error"
+        };
+
+        static string Text(object value) => value switch
+        {
+            null => "unknown",
+            double or float => Convert.ToDouble(value).ToString("0.##", System.Globalization.CultureInfo.InvariantCulture),
+            _ => value.ToString()
+        };
+    }
+
+    /// <summary>
+    /// Decimal values count as equal within 0.006: the device works with float, and the polling writes them back
+    /// rounded to two decimals.
+    /// </summary>
+    internal static bool SameValue(object requested, object actual)
+    {
+        return requested is double or float
+            ? actual is double or float && Math.Abs(Convert.ToDouble(requested) - Convert.ToDouble(actual)) <= 0.006
+            : Equals(requested, actual);
+    }
+
     private ApiResponse SafetyCheckUnavailable(string what)
     {
         HttpContext.Response.StatusCode = 503;
@@ -560,6 +599,7 @@ public class PinsController : WebApiController
             if (enabledProperty != null && enabledProperty.CanWrite)
             {
                 enabledProperty.SetValue(targetPort, enabled);
+                if (NotApplied(targetPort, "Enabled", enabled) is { } refusal) return refusal;
             }
             else
             {
@@ -824,6 +864,7 @@ public class PinsController : WebApiController
             if (bootStateProperty != null && bootStateProperty.CanWrite)
             {
                 bootStateProperty.SetValue(targetPort, bootstate);
+                if (NotApplied(targetPort, "BootState", bootstate) is { } refusal) return refusal;
             }
             else
             {
@@ -1027,6 +1068,7 @@ public class PinsController : WebApiController
             if (enabledProperty != null && enabledProperty.CanWrite)
             {
                 enabledProperty.SetValue(targetPort, enabled);
+                if (NotApplied(targetPort, "Enabled", enabled) is { } refusal) return refusal;
             }
             else
             {
@@ -1291,6 +1333,7 @@ public class PinsController : WebApiController
             if (bootStateProperty != null && bootStateProperty.CanWrite)
             {
                 bootStateProperty.SetValue(targetPort, bootstate);
+                if (NotApplied(targetPort, "BootState", bootstate) is { } refusal) return refusal;
             }
             else
             {
@@ -1494,6 +1537,7 @@ public class PinsController : WebApiController
             if (enabledProperty != null && enabledProperty.CanWrite)
             {
                 enabledProperty.SetValue(targetPort, enabled);
+                if (NotApplied(targetPort, "Enabled", enabled) is { } refusal) return refusal;
             }
             else
             {
@@ -1764,6 +1808,7 @@ public class PinsController : WebApiController
             if (autoModeProperty != null && autoModeProperty.CanWrite)
             {
                 autoModeProperty.SetValue(targetPort, automode);
+                if (NotApplied(targetPort, "AutoMode", automode) is { } refusal) return refusal;
             }
             else
             {
@@ -1893,6 +1938,7 @@ public class PinsController : WebApiController
             if (autoThresholdProperty != null && autoThresholdProperty.CanWrite)
             {
                 autoThresholdProperty.SetValue(targetPort, autothreshold);
+                if (NotApplied(targetPort, "AutoThreshold", autothreshold) is { } refusal) return refusal;
             }
             else
             {
@@ -2056,6 +2102,7 @@ public class PinsController : WebApiController
             if (setPowerProperty != null && setPowerProperty.CanWrite)
             {
                 setPowerProperty.SetValue(targetPort, powerlevel);
+                if (NotApplied(targetPort, "SetPower", powerlevel) is { } refusal) return refusal;
             }
             else
             {
@@ -2241,6 +2288,7 @@ public class PinsController : WebApiController
             if (enabledProperty != null && enabledProperty.CanWrite)
             {
                 enabledProperty.SetValue(targetPort, enabled);
+                if (NotApplied(targetPort, "Enabled", enabled) is { } refusal) return refusal;
             }
             else
             {
@@ -2263,6 +2311,7 @@ public class PinsController : WebApiController
                 SetVoltage = GetPropertyDouble(targetPort, "SetVoltage"),
                 Current = GetPropertyDouble(targetPort, "Current"),
                 Enabled = GetPropertyBool(targetPort, "Enabled"),
+                BootState = GetPropertyBool(targetPort, "BootState"),
                 MaxVoltage = GetPropertyDouble(targetPort, "MaxVoltage"),
                 MinVoltage = GetPropertyDouble(targetPort, "MinVoltage"),
                 Overcurrent = GetPropertyBool(targetPort, "Overcurrent")
@@ -2398,6 +2447,7 @@ public class PinsController : WebApiController
                 SetVoltage = GetPropertyDouble(targetPort, "SetVoltage"),
                 Current = GetPropertyDouble(targetPort, "Current"),
                 Enabled = GetPropertyBool(targetPort, "Enabled"),
+                BootState = GetPropertyBool(targetPort, "BootState"),
                 MaxVoltage = GetPropertyDouble(targetPort, "MaxVoltage"),
                 MinVoltage = GetPropertyDouble(targetPort, "MinVoltage"),
                 Overcurrent = GetPropertyBool(targetPort, "Overcurrent")
@@ -2499,6 +2549,7 @@ public class PinsController : WebApiController
             if (bootStateProperty != null && bootStateProperty.CanWrite)
             {
                 bootStateProperty.SetValue(targetPort, bootstate);
+                if (NotApplied(targetPort, "BootState", bootstate) is { } refusal) return refusal;
             }
             else
             {
@@ -2521,6 +2572,7 @@ public class PinsController : WebApiController
                 SetVoltage = GetPropertyDouble(targetPort, "SetVoltage"),
                 Current = GetPropertyDouble(targetPort, "Current"),
                 Enabled = GetPropertyBool(targetPort, "Enabled"),
+                BootState = GetPropertyBool(targetPort, "BootState"),
                 MaxVoltage = GetPropertyDouble(targetPort, "MaxVoltage"),
                 MinVoltage = GetPropertyDouble(targetPort, "MinVoltage"),
                 Overcurrent = GetPropertyBool(targetPort, "Overcurrent")
@@ -2642,6 +2694,7 @@ public class PinsController : WebApiController
             if (voltageProperty != null && voltageProperty.CanWrite)
             {
                 voltageProperty.SetValue(targetPort, voltage);
+                if (NotApplied(targetPort, "SetVoltage", voltage) is { } refusal) return refusal;
             }
             else
             {
@@ -2664,6 +2717,7 @@ public class PinsController : WebApiController
                 SetVoltage = GetPropertyDouble(targetPort, "SetVoltage"),
                 Current = GetPropertyDouble(targetPort, "Current"),
                 Enabled = GetPropertyBool(targetPort, "Enabled"),
+                BootState = GetPropertyBool(targetPort, "BootState"),
                 MaxVoltage = GetPropertyDouble(targetPort, "MaxVoltage"),
                 MinVoltage = GetPropertyDouble(targetPort, "MinVoltage"),
                 Overcurrent = GetPropertyBool(targetPort, "Overcurrent")
@@ -2825,6 +2879,7 @@ public class PinsController : WebApiController
             if (enabledProperty != null && enabledProperty.CanWrite)
             {
                 enabledProperty.SetValue(targetPort, enabled);
+                if (NotApplied(targetPort, "Enabled", enabled) is { } refusal) return refusal;
             }
             else
             {
@@ -3096,6 +3151,7 @@ public class PinsController : WebApiController
             if (powerProperty != null && powerProperty.CanWrite)
             {
                 powerProperty.SetValue(targetPort, power);
+                if (NotApplied(targetPort, "SetPower", power) is { } refusal) return refusal;
             }
             else
             {
@@ -3421,6 +3477,7 @@ public class PinsController : WebApiController
             if (temperatureOffsetProperty != null && temperatureOffsetProperty.CanWrite)
             {
                 temperatureOffsetProperty.SetValue(powerBox, offset);
+                if (NotApplied(powerBox, "TemperatureOffset", offset) is { } refusal) return refusal;
             }
             else
             {
@@ -3487,6 +3544,7 @@ public class PinsController : WebApiController
             if (humidityOffsetProperty != null && humidityOffsetProperty.CanWrite)
             {
                 humidityOffsetProperty.SetValue(powerBox, offset);
+                if (NotApplied(powerBox, "HumidityOffset", offset) is { } refusal) return refusal;
             }
             else
             {
@@ -3566,6 +3624,7 @@ public class PinsController : WebApiController
             if (envUpdateRateProperty != null && envUpdateRateProperty.CanWrite)
             {
                 envUpdateRateProperty.SetValue(powerBox, updateRate);
+                if (NotApplied(powerBox, "EnvUpdateRate", updateRate) is { } refusal) return refusal;
             }
             else
             {
@@ -3644,6 +3703,7 @@ public class PinsController : WebApiController
             if (updateRateProperty != null && updateRateProperty.CanWrite)
             {
                 updateRateProperty.SetValue(powerBox, updateRate);
+                if (NotApplied(powerBox, "UpdateRate", updateRate) is { } refusal) return refusal;
             }
             else
             {
@@ -3773,6 +3833,7 @@ public class PinsController : WebApiController
                 if (setMethod != null)
                 {
                     setMethod.Invoke(meteoStation, new object[] { offset });
+                    if (NotApplied(meteoStation, "TemperatureOffset", offset) is { } refusal) return refusal;
                 }
             }
             else
@@ -3844,6 +3905,7 @@ public class PinsController : WebApiController
                 if (setMethod != null)
                 {
                     setMethod.Invoke(meteoStation, new object[] { offset });
+                    if (NotApplied(meteoStation, "HumidityOffset", offset) is { } refusal) return refusal;
                 }
             }
             else
@@ -3924,6 +3986,7 @@ public class PinsController : WebApiController
             if (updateRateProperty != null && updateRateProperty.CanWrite)
             {
                 updateRateProperty.SetValue(meteoStation, updateRate);
+                if (NotApplied(meteoStation, "UpdateRate", updateRate) is { } refusal) return refusal;
             }
             else
             {
@@ -4311,6 +4374,7 @@ public class PinsController : WebApiController
                         SetVoltage = GetPropertyDouble(port, "SetVoltage"),
                         Current = GetPropertyDouble(port, "Current"),
                         Enabled = GetPropertyBool(port, "Enabled"),
+                        BootState = GetPropertyBool(port, "BootState"),
                         MaxVoltage = GetPropertyDouble(port, "MaxVoltage"),
                         MinVoltage = GetPropertyDouble(port, "MinVoltage"),
                         Overcurrent = GetPropertyBool(port, "Overcurrent")

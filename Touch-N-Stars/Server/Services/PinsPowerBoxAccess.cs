@@ -9,8 +9,11 @@ using TouchNStars.Server.Services.Alarm;
 
 namespace TouchNStars.Server.Services;
 
-/// <summary>State of one PowerBox port; <paramref name="PortKey"/> e.g. "dew|1".</summary>
-public sealed record PowerBoxPortState(string PortKey, string Label, bool Enabled, bool Overcurrent);
+/// <summary>
+/// State of one PowerBox port; <paramref name="PortKey"/> e.g. "dew|1". A <paramref name="ReadOnly"/> port has no
+/// switch (12 V port 1 of the PinsBox): always on, also on over current.
+/// </summary>
+public sealed record PowerBoxPortState(string PortKey, string Label, bool Enabled, bool Overcurrent, bool ReadOnly = false);
 
 /// <summary>
 /// The PINS PowerBox driver, reached by reflection (no compile-time dependency on the PINS plugin, which loads in an
@@ -89,7 +92,8 @@ public static class PinsPowerBoxAccess {
             int index = Get(port, "Index") is int i ? i : n - 1;
             string name = Get(port, "Name") as string ?? "";
             string text = string.IsNullOrWhiteSpace(name) ? $"{label} {index + 1}" : $"{label} {index + 1} ({name})";
-            flags.Add(new PowerBoxPortState($"{key}|{index + 1}", text, Get(port, "Enabled") is true, Get(port, "Overcurrent") is true));
+            flags.Add(new PowerBoxPortState($"{key}|{index + 1}", text, Get(port, "Enabled") is true,
+                Get(port, "Overcurrent") is true, Get(port, "ReadOnly") is true));
         }
     }
 

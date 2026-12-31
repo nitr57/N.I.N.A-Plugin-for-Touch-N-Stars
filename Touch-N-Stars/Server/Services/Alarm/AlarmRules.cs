@@ -54,6 +54,27 @@ public sealed class SequenceArming {
     }
 }
 
+/// <summary>The alarm of a PowerBox port with its over current flag set.</summary>
+public static class PowerBoxOverCurrent {
+    /// <summary>
+    /// The box switches a port off on over current, but not one without a switch, and a switch-off can fail: only a
+    /// port that is off is reported as switched off. A port that should be off but is on has a key of its own, so the
+    /// throttle of an earlier "switched off" alarm of that port does not hide it (and the other way round). It starts
+    /// with the usual key: an exclusion of the port covers both.
+    /// </summary>
+    public static (string Key, string Message) Describe(PowerBoxPortState port) {
+        string key = $"powerbox|oc|{port.PortKey}";
+        string text = $"PowerBox {port.Label}: over current";
+        if (port.ReadOnly) {
+            return (key, $"{text}, this port cannot be switched off");
+        }
+        if (port.Enabled) {
+            return ($"{key}|on", $"{text}, still on: switch-off failed or not reported yet");
+        }
+        return (key, $"{text}, switched off");
+    }
+}
+
 /// <summary>
 /// A LIGHT frame exposed while the mount did not track. The poll samples the tracking state every few seconds; a saved
 /// LIGHT frame alarms if tracking was off for more than min(10 s, half the exposure) within its exposure. Off time
