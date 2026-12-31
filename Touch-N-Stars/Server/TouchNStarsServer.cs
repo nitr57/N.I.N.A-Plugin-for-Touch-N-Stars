@@ -82,6 +82,7 @@ namespace TouchNStars.Server {
                 .WithController<StellariumLandscapeController>()
                 .WithController<HipsSurveyController>()  // Atlas survey downloads (DSS, NSNS)
                 .WithController<NightSummaryController>()
+                .WithController<PredictiveFocusController>()
                 .WithController<GroundStationController>()
                 .WithController<ConeErrorController>()  // Cone error measurement wizard
                 .WithController<SecureObservatoryController>()); // End of night shutdown and preflight checks
