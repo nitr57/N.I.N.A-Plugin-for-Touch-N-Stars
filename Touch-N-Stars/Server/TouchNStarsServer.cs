@@ -82,6 +82,7 @@ namespace TouchNStars.Server {
                 .WithController<StellariumLandscapeController>()
                 .WithController<HipsSurveyController>()  // Atlas survey downloads (DSS, NSNS)
                 .WithController<NightSummaryController>()
+                .WithController<PredictiveFocusController>()
                 .WithController<GroundStationController>()
                 .WithController<ConeErrorController>());  // Cone error measurement wizard
             WebServer = WebServer.WithModule(new MountControlSocket("/ws/mount-control")); // Manual (press-hold) mount slewing, INDI-direct
