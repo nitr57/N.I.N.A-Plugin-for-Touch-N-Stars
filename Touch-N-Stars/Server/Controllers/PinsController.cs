@@ -2263,6 +2263,7 @@ public class PinsController : WebApiController
                 SetVoltage = GetPropertyDouble(targetPort, "SetVoltage"),
                 Current = GetPropertyDouble(targetPort, "Current"),
                 Enabled = GetPropertyBool(targetPort, "Enabled"),
+                BootState = GetPropertyBool(targetPort, "BootState"),
                 MaxVoltage = GetPropertyDouble(targetPort, "MaxVoltage"),
                 MinVoltage = GetPropertyDouble(targetPort, "MinVoltage"),
                 Overcurrent = GetPropertyBool(targetPort, "Overcurrent")
@@ -2398,6 +2399,7 @@ public class PinsController : WebApiController
                 SetVoltage = GetPropertyDouble(targetPort, "SetVoltage"),
                 Current = GetPropertyDouble(targetPort, "Current"),
                 Enabled = GetPropertyBool(targetPort, "Enabled"),
+                BootState = GetPropertyBool(targetPort, "BootState"),
                 MaxVoltage = GetPropertyDouble(targetPort, "MaxVoltage"),
                 MinVoltage = GetPropertyDouble(targetPort, "MinVoltage"),
                 Overcurrent = GetPropertyBool(targetPort, "Overcurrent")
@@ -2521,6 +2523,7 @@ public class PinsController : WebApiController
                 SetVoltage = GetPropertyDouble(targetPort, "SetVoltage"),
                 Current = GetPropertyDouble(targetPort, "Current"),
                 Enabled = GetPropertyBool(targetPort, "Enabled"),
+                BootState = GetPropertyBool(targetPort, "BootState"),
                 MaxVoltage = GetPropertyDouble(targetPort, "MaxVoltage"),
                 MinVoltage = GetPropertyDouble(targetPort, "MinVoltage"),
                 Overcurrent = GetPropertyBool(targetPort, "Overcurrent")
@@ -2664,6 +2667,7 @@ public class PinsController : WebApiController
                 SetVoltage = GetPropertyDouble(targetPort, "SetVoltage"),
                 Current = GetPropertyDouble(targetPort, "Current"),
                 Enabled = GetPropertyBool(targetPort, "Enabled"),
+                BootState = GetPropertyBool(targetPort, "BootState"),
                 MaxVoltage = GetPropertyDouble(targetPort, "MaxVoltage"),
                 MinVoltage = GetPropertyDouble(targetPort, "MinVoltage"),
                 Overcurrent = GetPropertyBool(targetPort, "Overcurrent")
@@ -4311,6 +4315,7 @@ public class PinsController : WebApiController
                         SetVoltage = GetPropertyDouble(port, "SetVoltage"),
                         Current = GetPropertyDouble(port, "Current"),
                         Enabled = GetPropertyBool(port, "Enabled"),
+                        BootState = GetPropertyBool(port, "BootState"),
                         MaxVoltage = GetPropertyDouble(port, "MaxVoltage"),
                         MinVoltage = GetPropertyDouble(port, "MinVoltage"),
                         Overcurrent = GetPropertyBool(port, "Overcurrent")

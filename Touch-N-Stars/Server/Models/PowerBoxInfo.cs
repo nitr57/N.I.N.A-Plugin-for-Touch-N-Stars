@@ -120,6 +120,7 @@ public class BuckPortInfo
     public double SetVoltage { get; set; }
     public double Current { get; set; }
     public bool Enabled { get; set; }
+    public bool BootState { get; set; }
     public double MaxVoltage { get; set; }
     public double MinVoltage { get; set; }
     public bool Overcurrent { get; set; }
