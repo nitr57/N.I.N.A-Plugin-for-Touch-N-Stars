@@ -455,6 +455,16 @@ public class TilterService
             }
 
             Logger.Info($"TilterService: Successfully set positions for device {deviceId}");
+            // The previous focus reference no longer describes the current optical train.
+            try
+            {
+                (AppDomain.CurrentDomain.GetData("PINS.PredictiveFocus.TiltChanged.v1") as Action)?.Invoke();
+            }
+            catch (Exception ex)
+            {
+                Logger.Error(ex);
+            }
+
             return true;
         }
         catch (Exception ex)
