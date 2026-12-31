@@ -52,6 +52,7 @@ public sealed class StarDetectionOptimizerSession : IDisposable
         "ApplyRecommendedStepSize",
         "RecaptureExposureSeconds",
         "SelectedVariant",
+        "SelectedRunIndex",
     };
 
     // Commands TNS may run. Left out: the Browse commands (desktop folder dialogs; TNS sets the paths directly),
@@ -85,6 +86,29 @@ public sealed class StarDetectionOptimizerSession : IDisposable
     private string lastCommandError;
     private bool acceptRequested;
     private bool disposed;
+    private bool ending;
+    private bool commandPending;
+    private long revision;
+
+    private string Revision => $"{SessionId}-{revision}";
+
+    private void CheckRevision(string expected)
+    {
+        if (disposed || ending || (expected != null && expected != Revision))
+        {
+            throw new InvalidOperationException("OptimizerSelectionChanged");
+        }
+    }
+
+    private void RequireIdle(string expected)
+    {
+        CheckRevision(expected);
+        if (IsWorking())
+        {
+            throw new InvalidOperationException("OptimizerSelectionChanged");
+        }
+        Touch();
+    }
     private DateTime lastActivityUtc = DateTime.UtcNow;
     private readonly Timer idleTimer;
 
@@ -105,7 +129,7 @@ public sealed class StarDetectionOptimizerSession : IDisposable
         public TaskCompletionSource<bool> Answer { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
     }
 
-    private StarDetectionOptimizerSession(Type pluginType, Func<Func<string, string, bool>, object> create)
+    internal StarDetectionOptimizerSession(Type pluginType, Func<Func<string, string, bool>, object> create)
     {
         this.pluginType = pluginType;
         vm = create(Confirm) ?? throw new InvalidOperationException("HocusFocus did not create the optimization wizard");
@@ -133,7 +157,7 @@ public sealed class StarDetectionOptimizerSession : IDisposable
     {
         lock (stateLock)
         {
-            if (pendingConfirmation != null)
+            if (commandPending || pendingConfirmation != null)
             {
                 return true;
             }
@@ -149,24 +173,22 @@ public sealed class StarDetectionOptimizerSession : IDisposable
     {
         try
         {
-            if (IsWorking())
-            {
-                Touch();
-                return;
-            }
-            DateTime last;
             lock (stateLock)
             {
                 if (disposed)
                 {
                     return;
                 }
-                last = lastActivityUtc;
-            }
-            if (DateTime.UtcNow - last > IdleTimeout)
-            {
-                Logger.Info($"[Optimizer] Ending the optimization wizard after {IdleTimeout.TotalMinutes:0} minutes without activity");
-                EndCurrent(this, "timedOut");
+                if (IsWorking())
+                {
+                    Touch();
+                    return;
+                }
+                if (DateTime.UtcNow - lastActivityUtc > IdleTimeout)
+                {
+                    Logger.Info($"[Optimizer] Ending the optimization wizard after {IdleTimeout.TotalMinutes:0} minutes without activity");
+                    EndCurrent(this, "timedOut");
+                }
             }
         }
         catch (Exception ex)
@@ -242,7 +264,7 @@ public sealed class StarDetectionOptimizerSession : IDisposable
         }
     }
 
-    /// <summary>Starts a new wizard session, ending any previous one.</summary>
+    /// <summary>Creates a session or joins the existing wizard if another client started it first.</summary>
     public static StarDetectionOptimizerSession Start()
     {
         var pluginType = Type.GetType(PluginTypeName)
@@ -252,36 +274,50 @@ public sealed class StarDetectionOptimizerSession : IDisposable
 
         lock (sessionLock)
         {
-            current?.DisposeCore();
-            current = null;
+            if (current != null)
+            {
+                return current;
+            }
+
             lastOutcome = null;
             current = new StarDetectionOptimizerSession(pluginType, confirm => factory.DynamicInvoke(confirm));
             return current;
         }
     }
 
-    /// <summary>Ends the running session, cancelling anything in flight.</summary>
-    public static void End()
+    /// <summary>Closes an idle wizard. A running command must be cancelled first.</summary>
+    public static void End() => End(null);
+
+    internal static void End(string expected)
     {
         var session = Current;
         if (session != null)
         {
-            EndCurrent(session, "closed");
+            lock (session.stateLock)
+            {
+                session.RequireIdle(expected);
+                EndCurrent(session, "closed");
+            }
         }
     }
 
     private static void EndCurrent(StarDetectionOptimizerSession session, string outcome)
     {
-        lock (sessionLock)
+        lock (session.stateLock)
         {
-            if (current != session)
+            lock (sessionLock)
             {
-                return;
+                if (current != session)
+                {
+                    return;
+                }
+
+                // Reject requests which resolved Current before this session was removed.
+                session.ending = true;
+                current = null;
+                lastOutcome = outcome;
             }
-            current = null;
-            lastOutcome = outcome;
         }
-        // Disposing inside RequestClose would tear the VM down under its own command; let that return first.
         Task.Run(session.DisposeCore);
     }
 
@@ -316,12 +352,15 @@ public sealed class StarDetectionOptimizerSession : IDisposable
         }
     }
 
-    public bool Answer(int id, bool agreed)
+    public bool Answer(int id, bool agreed) => Answer(id, agreed, null);
+
+    internal bool Answer(int id, bool agreed, string expected)
     {
         Touch();
         PendingConfirmation pending;
         lock (stateLock)
         {
+            CheckRevision(expected);
             pending = pendingConfirmation;
         }
         return pending != null && pending.Id == id && pending.Answer.TrySetResult(agreed);
@@ -329,9 +368,26 @@ public sealed class StarDetectionOptimizerSession : IDisposable
 
     // ---- Inputs --------------------------------------------------------------------------------------------
 
-    public void SetProperty(string name, JsonElement value)
+    public void SetProperty(string name, JsonElement value) => SetProperty(name, value, null);
+
+    internal void SetProperty(string name, JsonElement value, string expected)
     {
-        Touch();
+        lock (stateLock)
+        {
+            RequireIdle(expected);
+            var summary = name is "SelectedVariant" or "SelectedRunIndex" or "ApplyRecommendedStepSize" or "RecaptureExposureSeconds";
+            if (Get(vm, "CurrentStep")?.ToString() != (summary ? "Summary" : "SelectSource"))
+            {
+                throw new InvalidOperationException("OptimizerSelectionChanged");
+            }
+
+            SetPropertyCore(name, value);
+            revision++;
+        }
+    }
+
+    private void SetPropertyCore(string name, JsonElement value)
+    {
         if (!SettableProperties.Contains(name))
         {
             throw new ArgumentException($"'{name}' cannot be set");
@@ -342,6 +398,48 @@ public sealed class StarDetectionOptimizerSession : IDisposable
             throw new ArgumentException($"'{name}' is not settable on this HocusFocus build");
         }
         var converted = Convert(value, property.PropertyType);
+        if (converted == null && property.PropertyType.IsValueType && Nullable.GetUnderlyingType(property.PropertyType) == null)
+        {
+            throw new ArgumentException($"Missing value for {name}");
+        }
+        if (converted is Enum choice && !Enum.IsDefined(choice.GetType(), choice))
+        {
+            throw new ArgumentException($"Invalid choice for {name}");
+        }
+        if (name == "RunCount" && ((int)converted < 1 || (Get(vm, "IsLive") is true && (int)converted != 1)))
+        {
+            throw new InvalidOperationException("OptimizerSelectionChanged");
+        }
+        if (name == "SelectedRunIndex" && ((int)converted < 0 || (int)converted >= (int)Get(vm, "RunCount")))
+        {
+            throw new ArgumentOutOfRangeException(nameof(value));
+        }
+
+        // Change mode and shrink the replay slots as one operation. A rejected switch must keep all paths.
+        if (name == "SourceMode" && converted?.ToString() == "Live" && Get(vm, "RunCount") is int count && count > 1)
+        {
+            var previous = property.GetValue(vm);
+            var paths = ReadStrings(Get(vm, "SourcePaths"));
+            var countProperty = vmType.GetProperty("RunCount");
+            try
+            {
+                property.SetValue(vm, converted);
+                countProperty.SetValue(vm, 1);
+            }
+            catch
+            {
+                property.SetValue(vm, previous);
+                countProperty.SetValue(vm, count);
+                var sources = (IList)Get(vm, "SourcePaths");
+                for (var i = 0; i < paths.Count; i++)
+                {
+                    sources[i] = paths[i];
+                }
+                throw;
+            }
+            return;
+        }
+
         property.SetValue(vm, converted);
 
         // The desktop's Browse button also persists the live-sweep folder to the AutoFocus options, so the
@@ -357,9 +455,25 @@ public sealed class StarDetectionOptimizerSession : IDisposable
     /// Points replay source <paramref name="index"/> at a saved auto-focus attempt, given as the path relative to
     /// the AutoFocus save folder that /hocusfocus/list-af returns (e.g. "2026-09-20_22-14-03/attempt01").
     /// </summary>
-    public void SetSourcePath(int index, string relativeAttemptPath)
+    public void SetSourcePath(int index, string relativeAttemptPath) => SetSourcePath(index, relativeAttemptPath, null);
+
+    internal void SetSourcePath(int index, string relativeAttemptPath, string expected)
     {
-        Touch();
+        lock (stateLock)
+        {
+            RequireIdle(expected);
+            if (Get(vm, "CurrentStep")?.ToString() != "SelectSource" || Get(vm, "IsReplay") is not true)
+            {
+                throw new InvalidOperationException("OptimizerSelectionChanged");
+            }
+
+            SetSourcePathCore(index, relativeAttemptPath);
+            revision++;
+        }
+    }
+
+    private void SetSourcePathCore(int index, string relativeAttemptPath)
+    {
         var sources = Get(vm, "SourcePaths") as IList
             ?? throw new InvalidOperationException("SourcePaths not available");
         if (index < 0 || index >= sources.Count)
@@ -416,7 +530,11 @@ public sealed class StarDetectionOptimizerSession : IDisposable
             : value.GetDouble();
         if (underlying == typeof(int))
         {
-            return (int)Math.Round(number);
+            if (number != Math.Truncate(number))
+            {
+                throw new ArgumentException("Expected an integer");
+            }
+            return checked((int)number);
         }
         if (underlying == typeof(double))
         {
@@ -431,9 +549,30 @@ public sealed class StarDetectionOptimizerSession : IDisposable
     /// Runs one of the wizard's commands on the thread pool and returns at once; progress and results show up in
     /// <see cref="GetState"/>. Returns null when it started, otherwise why it could not.
     /// </summary>
-    public string Execute(string commandName)
+    public string Execute(string commandName) => Execute(commandName, null);
+
+    internal string Execute(string commandName, string expected)
     {
-        Touch();
+        lock (stateLock)
+        {
+            CheckRevision(expected);
+            Touch();
+            if (commandName == "StartCommand" && Get(vm, "CurrentStep")?.ToString() != "SelectSource")
+            {
+                return "OptimizerSelectionChanged";
+            }
+
+            if (commandName != "CancelCommand" && IsWorking())
+            {
+                return "OptimizerSelectionChanged";
+            }
+
+            return Schedule(commandName);
+        }
+    }
+
+    private string Schedule(string commandName)
+    {
         if (!AllowedCommands.Contains(commandName))
         {
             throw new ArgumentException($"'{commandName}' cannot be run");
@@ -446,6 +585,11 @@ public sealed class StarDetectionOptimizerSession : IDisposable
         // Both of these take exposures and move the focuser: a live sweep, and a new sweep from the summary.
         var movesFocuser = commandName == "CaptureNewSweepCommand"
             || (commandName == "StartCommand" && Get(vm, "IsLive") as bool? == true);
+        if (movesFocuser && (Get(vm, "IsLive") is not true || Get(vm, "RunCount") is not 1))
+        {
+            return "OptimizerSelectionChanged";
+        }
+
         if (movesFocuser && ImagingActivity.BusyReason(RigDevices.Camera | RigDevices.Focuser, ActivityNames.OptimizerSweep) is string busy)
         {
             return busy;
@@ -459,10 +603,14 @@ public sealed class StarDetectionOptimizerSession : IDisposable
         {
             acceptRequested = true;
         }
-        lock (stateLock)
+        // Reserve before queuing. The worker may block on a confirmation, so never wait for it under stateLock.
+        var reserve = commandName != "CancelCommand";
+        if (reserve)
         {
-            lastCommandError = null;
+            commandPending = true;
+            revision++;
         }
+        lastCommandError = null;
 
         _ = Task.Run(async () =>
         {
@@ -485,6 +633,17 @@ public sealed class StarDetectionOptimizerSession : IDisposable
                 lock (stateLock)
                 {
                     lastCommandError = inner.Message;
+                }
+            }
+            finally
+            {
+                if (reserve)
+                {
+                    lock (stateLock)
+                    {
+                        commandPending = false;
+                        acceptRequested = false;
+                    }
                 }
             }
         });
@@ -512,38 +671,50 @@ public sealed class StarDetectionOptimizerSession : IDisposable
     /// </summary>
     public Dictionary<string, object> GetState()
     {
-        Touch();
+        lock (stateLock)
+        {
+            Touch();
+            return ReadState();
+        }
+    }
+
+    private Dictionary<string, object> ReadState()
+    {
+        // Only publish result collections once the worker has finished rebuilding them.
+        var showResults = !commandPending && Get(vm, "CurrentStep")?.ToString() == "Summary";
         var state = new Dictionary<string, object>
         {
             { "Success", true },
             { "Active", true },
             { "SessionId", SessionId },
+            { "Revision", Revision },
+            { "AtomicLiveSwitch", true },
+            { "CommandPending", commandPending },
+            { "RunComparisons", ReadRows(showResults ? Get(vm, "RunComparisons") : null) },
             { "Values", ReadScalars(vm) },
+            { "CanSelectRun", vmType.GetProperty("SelectedRunIndex")?.CanWrite == true },
             { "SourcePaths", ReadSourcePaths() },
             { "AvailableFilterNames", ReadStrings(Get(vm, "AvailableFilterNames")) },
-            { "ChangedParameters", ReadRows(Get(vm, "ChangedParametersDisplay")) },
-            { "RecommendationRows", ReadRows(Get(vm, "RecommendationRows")) },
-            { "StarsPerFrame", ReadRows(Get(vm, "StarsPerFrame")) },
-            { "SelectedCurve", ReadCurve(Get(vm, "SelectedCurve")) },
-            { "Summary", Get(vm, "Summary") is object summary ? ReadScalars(summary) : null },
+            { "ChangedParameters", ReadRows(showResults ? Get(vm, "ChangedParametersDisplay") : null) },
+            { "RecommendationRows", ReadRows(showResults ? Get(vm, "RecommendationRows") : null) },
+            { "StarsPerFrame", ReadRows(showResults ? Get(vm, "StarsPerFrame") : null) },
+            { "SelectedCurve", ReadCurve(showResults ? Get(vm, "SelectedCurve") : null) },
+            { "Summary", showResults && Get(vm, "Summary") is object summary ? ReadScalars(summary) : null },
             { "Commands", AllowedCommands.ToDictionary(name => name, name => (object)CommandState(Get(vm, name))) },
             { "EnumOptions", EnumOptions() },
             { "AutoFocusSavePath", GetAutoFocusSavePath() },
             // A live sweep is refused while a sequence runs; lets the client say so before the tap.
             { "SequenceRunning", ImagingActivity.IsSequenceRunning() },
         };
-        lock (stateLock)
-        {
-            state["PendingConfirmation"] = pendingConfirmation == null
-                ? null
-                : new Dictionary<string, object>
-                {
-                    { "Id", pendingConfirmation.Id },
-                    { "Title", pendingConfirmation.Title },
-                    { "Message", pendingConfirmation.Message },
-                };
-            state["LastCommandError"] = lastCommandError;
-        }
+        state["PendingConfirmation"] = pendingConfirmation == null
+            ? null
+            : new Dictionary<string, object>
+            {
+                { "Id", pendingConfirmation.Id },
+                { "Title", pendingConfirmation.Title },
+                { "Message", pendingConfirmation.Message },
+            };
+        state["LastCommandError"] = lastCommandError;
         return state;
     }
 
@@ -567,7 +738,10 @@ public sealed class StarDetectionOptimizerSession : IDisposable
     {
         var savePath = GetAutoFocusSavePath();
         var root = savePath == null ? null : Path.GetFullPath(savePath).TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
-        return ReadStrings(Get(vm, "SourcePaths"))
+        var resultPaths = !commandPending && Get(vm, "IsReplay") is true && Get(vm, "CurrentStep")?.ToString() == "Summary"
+            ? Get(vm, "ResultSourcePaths")
+            : null;
+        return ReadStrings(resultPaths ?? Get(vm, "SourcePaths"))
             .Select(path => path != null && root != null && path.StartsWith(root, StringComparison.Ordinal)
                 ? path.Substring(root.Length)
                 : path)
@@ -700,7 +874,7 @@ public sealed class StarDetectionOptimizerSession : IDisposable
 
     // ---- Teardown ------------------------------------------------------------------------------------------
 
-    private void DisposeCore()
+    internal void DisposeCore()
     {
         PendingConfirmation pending;
         lock (stateLock)

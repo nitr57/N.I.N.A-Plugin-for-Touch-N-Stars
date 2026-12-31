@@ -18,6 +18,8 @@ namespace TouchNStars.Server.Controllers;
 /// </summary>
 public class HocusFocusOptimizerController : WebApiController
 {
+    private string ExpectedRevision => HttpContext.Request.QueryString["revision"];
+
     [Route(HttpVerbs.Get, "/hocusfocus/optimizer")]
     public object GetState()
     {
@@ -60,7 +62,7 @@ public class HocusFocusOptimizerController : WebApiController
     {
         try
         {
-            StarDetectionOptimizerSession.End();
+            StarDetectionOptimizerSession.End(ExpectedRevision);
             return new Dictionary<string, object> { { "Success", true } };
         }
         catch (Exception ex)
@@ -76,7 +78,7 @@ public class HocusFocusOptimizerController : WebApiController
         {
             var session = RequireSession();
             var value = await ReadValueAsync();
-            session.SetProperty(name, value);
+            session.SetProperty(name, value, ExpectedRevision);
             return session.GetState();
         }
         catch (Exception ex)
@@ -93,7 +95,7 @@ public class HocusFocusOptimizerController : WebApiController
         {
             var session = RequireSession();
             var value = await ReadValueAsync();
-            session.SetSourcePath(index, value.ValueKind == JsonValueKind.String ? value.GetString() : null);
+            session.SetSourcePath(index, value.ValueKind == JsonValueKind.String ? value.GetString() : null, ExpectedRevision);
             return session.GetState();
         }
         catch (Exception ex)
@@ -108,7 +110,7 @@ public class HocusFocusOptimizerController : WebApiController
         try
         {
             var session = RequireSession();
-            var refusal = session.Execute(name);
+            var refusal = session.Execute(name, ExpectedRevision);
             if (refusal != null)
             {
                 return Fail(409, refusal, null);
@@ -132,7 +134,7 @@ public class HocusFocusOptimizerController : WebApiController
             var root = doc.RootElement;
             var id = root.GetProperty("id").GetInt32();
             var agreed = root.GetProperty("value").GetBoolean();
-            if (!session.Answer(id, agreed))
+            if (!session.Answer(id, agreed, ExpectedRevision))
             {
                 return Fail(409, "That confirmation is no longer waiting for an answer", null);
             }
