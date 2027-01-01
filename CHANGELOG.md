@@ -1,6 +1,7 @@
 # Touch 'N' Stars
 
 ## Unreleased
+- Tilter: `GET /api/hocusfocus/tilter/status/{deviceId}` reports `SdkVersion`, the version of the Wanderer ETA SDK NINA has loaded (null for a manual tilter). The log names it when an ETA connects
 - Hocus Focus optimizer sessions advertise `CanSelectRun` and accept a zero-based `SelectedRunIndex` to inspect the curve and star counts for one run in a joint optimization. The results include per-run totals and focus precision. The server locks inputs at start, rejects stale revisions and limits live captures to one sweep.
 - GET /api/predictive-focus/status reports availability and learning results from the optional Predictive Focus plugin. A successful ETA tilt adjustment starts a fresh observation series.
 - Raw image region statistics take the region as fractions of the frame (#131): `fx`, `fy`, `fw`, `fh` (left, top, width, height, 0..1) replace `x`, `y`, `w`, `h` in pixels. The plugin maps them to full-resolution pixels, so a client only needs the size of the image it displays; the reply's `region` reports the pixel rectangle that was measured. A 1.6.4.0 plugin without this change answers the new parameters with `400 invalid-region`. Thanks to @mjm1138!
