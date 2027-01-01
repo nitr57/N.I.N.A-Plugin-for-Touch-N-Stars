@@ -4,6 +4,7 @@ using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Linq;
+using System.Text;
 using Settings = TouchNStars.Properties.Settings;
 
 namespace TouchNStars.Server.Services;
@@ -24,6 +25,9 @@ public class TilterService
 
     // The last status read error per device, so the 1 s polling logs a device that cannot be read once, not every second.
     private readonly ConcurrentDictionary<int, string> StatusErrors = new();
+
+    // Version of the SDK library NINA has loaded, which stays the same until NINA is restarted.
+    private static readonly Lazy<string> SdkVersion = new(ReadSdkVersion);
 
     /// <summary>Screw ring radius of the Wanderer ETA, used when the device reports none.</summary>
     private const double DefaultEtaRadius = 78.0;
@@ -93,6 +97,11 @@ public class TilterService
         public double ImagePlaneTopRightAbsolute { get; set; }
         public double ImagePlaneBottomLeftAbsolute { get; set; }
         public double ImagePlaneBottomRightAbsolute { get; set; }
+
+        /// <summary>
+        /// Version of the loaded Wanderer ETA SDK; null when it could not be read, with an Error and for a manual tilter.
+        /// </summary>
+        public string SdkVersion { get; set; }
 
         /// <summary>
         /// Why the device's state could not be read; null when it was. The positions and IsMoving are then not the
@@ -270,7 +279,7 @@ public class TilterService
             // a status error of an earlier connection is logged again
             StatusErrors.TryRemove(deviceId, out _);
 
-            Logger.Info($"TilterService: Successfully connected to device {deviceId}");
+            Logger.Info($"TilterService: Successfully connected to device {deviceId} (SDK {SdkVersion.Value ?? "unknown"})");
             return true;
         }
         catch (Exception ex)
@@ -355,6 +364,7 @@ public class TilterService
                 return status;
             }
 
+            status.SdkVersion = SdkVersion.Value;
             status.IsMoving = etaStatus.IsMoving != 0;
             status.CurrentPosition1 = etaStatus.CurrentPosition1;
             status.CurrentPosition2 = etaStatus.CurrentPosition2;
@@ -379,6 +389,28 @@ public class TilterService
         }
 
         return status;
+    }
+
+    private static string ReadSdkVersion()
+    {
+        try
+        {
+            var version = new StringBuilder(WandererSDK.WT_VERSION_LEN);
+            var result = WandererSDK.WTGetSDKVersion(version);
+
+            if (result == WandererSDK.WTErrorType.Success)
+            {
+                return version.ToString();
+            }
+
+            Logger.Error($"TilterService: Failed to get the SDK version: {result}");
+        }
+        catch (Exception ex)
+        {
+            Logger.Error($"TilterService: Error getting the SDK version: {ex.Message}");
+        }
+
+        return null;
     }
 
     private void LogStatusError(int deviceId, string message)
